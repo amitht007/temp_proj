@@ -4,7 +4,7 @@
     "pubsub_subscription_id": "flipkart-terminal-events-sub",
     "webhook_url": "http://localhost:9090/webhooks/payment",
     "webhook_secret": "dev-hmac-secret-change-me",
-    "webhook_max_concurrent": 5,
+    "webhook_max_concurrent": 20,
     "log_level": "debug",
     "log_format": "text",
     "database_url": ""

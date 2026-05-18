@@ -14,10 +14,20 @@ import (
 	"webhook-dispatcher/signer"
 )
 
-// httpClient is a package-level client with a strict 10-second timeout.
-// Re-using a single client across calls benefits from connection pooling.
+// httpClient is a package-level client shared across all dispatch calls.
+// The custom Transport is tuned for high-throughput single-host delivery:
+//   - MaxIdleConnsPerHost=100 keeps 100 TCP connections warm to the same host,
+//     eliminating handshake overhead on every request.
+//   - DisableCompression=true skips gzip negotiation (JSON payloads are small;
+//     the CPU cost of compression outweighs any bandwidth saving at localhost).
 var httpClient = &http.Client{
 	Timeout: 10 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        200,
+		MaxIdleConnsPerHost: 100,
+		IdleConnTimeout:     90 * time.Second,
+		DisableCompression:  true,
+	},
 }
 
 // PaymentEvent is the incoming event deserialized from a Pub/Sub message.
