@@ -1,0 +1,192 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"math/rand"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"cloud.google.com/go/pubsub"
+
+	"webhook-dispatcher/config"
+	// "webhook-dispatcher/db"  // ← re-enable for multi-tenant DB lookup
+	"webhook-dispatcher/subscriber"
+)
+
+func main() {
+	// ── 1. Load configuration ───────────────────────────────────────────
+	cfg := config.LoadConfig()
+
+	// ── 2. Configure slog with JSON format and debug/info levels ────────
+	var level slog.Level
+	switch strings.ToLower(cfg.LogLevel) {
+	case "debug":
+		level = slog.LevelDebug
+	case "warn":
+		level = slog.LevelWarn
+	case "error":
+		level = slog.LevelError
+	default:
+		level = slog.LevelInfo
+	}
+
+	opts := &slog.HandlerOptions{
+		Level: level,
+	}
+
+	var handler slog.Handler
+	if strings.ToLower(cfg.LogFormat) == "text" {
+		handler = slog.NewTextHandler(os.Stdout, opts)
+	} else {
+		handler = slog.NewJSONHandler(os.Stdout, opts)
+	}
+	slog.SetDefault(slog.New(handler))
+
+	slog.Info("Starting webhook-dispatcher microservice...")
+
+	// ── 3. Initialize background context and graceful shutdown signal ───
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+
+	// ── 4. [MULTI-TENANT] Initialize Database Connection Pool ───────────
+	// Uncomment when switching to per-merchant DB lookup.
+	// dbPool, err := db.InitDB(ctx, cfg.DatabaseURL)
+	// if err != nil {
+	// 	slog.Error("Failed to initialize database connection pool", "error", err)
+	// 	os.Exit(1)
+	// }
+	// slog.Info("Database connection pool initialized successfully")
+
+	// ── 5. Start heartbeat HTTP server ──────────────────────────────────
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		startHeartbeatServer(ctx)
+	}()
+
+	// ── 6. Start the subscriber with exponential backoff ────────────────
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+
+		baseDelay := 2 * time.Second
+		maxDelay := 60 * time.Second
+		delay := baseDelay
+
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+
+			// Initialize Pub/Sub Client
+			pubsubClient, err := pubsub.NewClient(ctx, cfg.GCPProjectID)
+			if err != nil {
+				slog.Error("Failed to initialize GCP Pub/Sub client", "error", err)
+				goto Backoff
+			}
+			slog.Info("GCP Pub/Sub client initialized successfully", "project_id", cfg.GCPProjectID)
+
+			// Reset delay on successful client init + subscribe start
+			delay = baseDelay
+
+			// Start blocks until ctx is cancelled or an error occurs
+			err = subscriber.Start(ctx, pubsubClient, cfg.PubSubSubscriptionID, cfg.WebhookMaxConcurrent, cfg.WebhookURL, cfg.WebhookSecret)
+
+			// Close client as we're done with this instance
+			pubsubClient.Close()
+
+			if ctx.Err() != nil {
+				return // Graceful shutdown triggered
+			}
+
+			if err != nil {
+				slog.Error("Subscriber terminated unexpectedly", "error", err)
+			} else {
+				slog.Warn("Subscriber stopped without error")
+			}
+
+		Backoff:
+			// Add 0-20% jitter
+			jitter := time.Duration(rand.Int63n(int64(delay/5) + 1))
+			sleepFor := delay + jitter
+
+			slog.Info("Retrying connection", "retry_in", sleepFor)
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(sleepFor):
+				delay *= 2
+				if delay > maxDelay {
+					delay = maxDelay
+				}
+			}
+		}
+	}()
+
+	slog.Info("Service is up and running. Awaiting messages...")
+
+	// ── 8. Handle graceful shutdown ─────────────────────────────────────
+	sig := <-sigChan
+	slog.Info("Shutting down gracefully", "signal", sig.String())
+
+	// Cancel context to stop subscriber Receive loop
+	cancel()
+
+	// Wait for subscriber to stop
+	wg.Wait()
+	slog.Info("Subscriber stopped")
+
+	// [MULTI-TENANT] Close DB connection pool
+	// slog.Info("Closing database connection pool")
+	// dbPool.Close()
+
+	slog.Info("Graceful shutdown complete")
+}
+
+// startHeartbeatServer runs a minimal HTTP server that exposes a single
+// liveness probe endpoint at GET /HbtChk.
+// It blocks until ctx is cancelled, then performs a clean shutdown.
+func startHeartbeatServer(ctx context.Context) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/HbtChk", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	srv := &http.Server{
+		Addr:         ":8080",
+		Handler:      mux,
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 5 * time.Second,
+		IdleTimeout:  30 * time.Second,
+	}
+
+	// Start listening in a nested goroutine so we can block on ctx below.
+	go func() {
+		slog.Info("Heartbeat server listening", "addr", srv.Addr, "path", "/HbtChk")
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("Heartbeat server error", "error", err)
+		}
+	}()
+
+	// Block until the main context is cancelled (SIGTERM / SIGINT).
+	<-ctx.Done()
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		slog.Error("Heartbeat server shutdown error", "error", err)
+	}
+}

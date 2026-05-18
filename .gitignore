@@ -1,0 +1,14 @@
+# ── Secrets & environment-specific config ────────────────────────────────────
+# config/config.json contains database URLs, GCP project IDs, and other
+# per-environment settings. Never commit it with real credentials.
+
+# ── Local environment identifier ──────────────────────────────────────────────
+# .env only holds APP_ENV. Still exclude it from source control so developers
+# can set their own without creating noise.
+
+# ── Build artefacts ───────────────────────────────────────────────────────────
+webhook-dispatcher
+*.exe
+
+# ── Go toolchain ──────────────────────────────────────────────────────────────
+vendor/
