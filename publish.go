@@ -17,7 +17,7 @@ import (
 // Tune these two constants freely — safe at any scale.
 const (
 	messageCount   = 1_000_000 // Total messages to publish
-	workerPoolSize = 200     // Max concurrent goroutines — safe ceiling
+	workerPoolSize = 200       // Max concurrent goroutines — safe ceiling
 )
 
 func main() {
