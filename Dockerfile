@@ -34,13 +34,6 @@ USER appuser
 # Copy compiled executable from builder
 COPY --from=builder /app/webhook-dispatcher .
 
-# Expose default env placeholders (these will be supplied at runtime)
-ENV GCP_PROJECT_ID="" \
-    PUBSUB_SUBSCRIPTION_ID="" \
-    DATABASE_URL="" \
-    WEBHOOK_MAX_CONCURRENT="10" \
-    LOG_LEVEL="info" \
-    LOG_FORMAT="json"
 
 # Execute the application
 ENTRYPOINT ["./webhook-dispatcher"]

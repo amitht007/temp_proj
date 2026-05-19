@@ -1,0 +1,108 @@
+@Library("devops-pipeline-lib@main-v1") _
+
+Main([
+    applicationName: "webhook-dispatcher",
+
+    // language of the application, can be "java", "python", "nodejs",
+    language: "go",
+
+    // container_port for the application
+    containerPort: "8888",
+
+    // for deploying stage on premises, set to true
+    onprem_stage: "false",
+
+    // Resource requests and limits
+    resources: [
+             memoryRequest: "100Mi",
+             cpuRequest: "50m",
+             memoryLimit: "512Mi",
+             cpuLimit: "500m",
+             replicaCount: "2"
+    ],
+	
+	probes: [
+            type: "http",
+            readinessEnabled: false, // use false if you do not want probes for frontend use false
+            livenessEnabled: false, // use false if you do not want probes for frontend use false
+            healthCheckPath: "/oxymoney/webhook-dispatcher/api/HbtChk", //added by developer
+            readinessInitialDelay: "30", // for jave set 45 and other language set 30
+            livenessInitialDelay: "0" // for java set 90 and other language set 0
+    ],
+
+
+
+    notifications: [
+    // approvers for the pipeline
+        teamLead: "amit",
+    // email notifications
+        emailRecipients: "amit.das@iserveu.co.in",
+    ],
+
+
+// labels and selectors for the Kubernetes deployment
+    metadata: [
+        // for authentication, set to "auth" or "no-auth" or if both "auth,no-auth" this is for gateway
+        authStatus: "auth",
+        // for application type, set to "backend" or "frontend"
+        applicationType: "backend",
+        // for example kotak, bob, ta,
+        organizationName: "oxymoney"
+    ],
+
+    // environments configuration
+    // ====< TO BE MAINTAINED BY DEVOPS TEAM >====
+      environments: [
+        dev: [
+            project: "internal-isu-tools",
+            region: "asia-south1-a",
+            cluster: "kubernetes",
+            namespace: "oxymoney-dev",
+            credentialsId: "onprem-creds",
+            artifactCredsId: "internal-isu-tools",
+            registryLocation: "asia-south1-docker.pkg.dev",
+            repositoryName: "onprem-hybrid-repo"
+        ],
+        stage: [
+            project: "internal-isu-tools",
+            region: "asia-south1-a",
+            cluster: "kubernetes",
+            namespace: "oxymoney-stage",
+            credentialsId: "onprem-creds",
+            artifactCredsId: "internal-isu-tools",
+            registryLocation: "asia-south1-docker.pkg.dev",
+            repositoryName: "onprem-hybrid-repo"
+        ],
+        uat: [
+            project: "oxy-money",
+            region: "asia-south1-a",
+            cluster: "oxy-money-cluster",
+            namespace: "oxymoney",
+            credentialsId: "oxy-money",
+            artifactCredsId: "oxy-money",
+            registryLocation: "asia-south1-docker.pkg.dev",
+            repositoryName: "oxy-money"
+        ],
+            release: [
+                project: "isu-oxymoney",
+                region: "asia-south1-a",
+                cluster: "oxymoney-dc-cluster",
+                namespace: "oxymoney",
+                credentialsId: "isu-oxymoney-k8",
+                artifactCredsId: "isu-oxymoney-k8",
+                registryLocation: "asia-south1-docker.pkg.dev",
+                repositoryName: "oxymoney-dc"
+            ],
+            dr: [
+                project: "isu-oxymoney",
+                region: "asia-south2-a",
+                cluster: "oxymoney-dr-cluster",
+                namespace: "oxymoney",
+                credentialsId: "isu-oxymoney-k8",
+                artifactCredsId: "isu-oxymoney-k8",
+                registryLocation: "asia-south2-docker.pkg.dev",
+                repositoryName: "oxymoney-dr"
+            ]
+        ]
+    ]
+)
