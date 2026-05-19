@@ -10,7 +10,7 @@
     "database_url": ""
   },
   "stage": {
-    "gcp_project_id": "your-project-stage",
+    "gcp_project_id": "isu-internal",
     "pubsub_subscription_id": "payment-terminal-events-sub",
     "webhook_url": "https://stage-receiver.internal/webhooks/payment",
     "webhook_secret": "stage-hmac-secret-change-me",
