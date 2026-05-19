@@ -159,7 +159,7 @@ func main() {
 // It blocks until ctx is cancelled, then performs a clean shutdown.
 func startHeartbeatServer(ctx context.Context) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/HbtChk", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/oxymoney/webhook-dispatcher/api/HbtChk", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
