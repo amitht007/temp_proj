@@ -7,10 +7,10 @@ Main([
     language: "go",
 
     // container_port for the application
-    containerPort: "8888",
+    containerPort: "8080",
 
     // for deploying stage on premises, set to true
-    onprem_stage: "false",
+    // onprem_stage: "false",
 
     // Resource requests and limits
     resources: [
@@ -43,7 +43,7 @@ Main([
 // labels and selectors for the Kubernetes deployment
     metadata: [
         // for authentication, set to "auth" or "no-auth" or if both "auth,no-auth" this is for gateway
-        authStatus: "auth",
+        authStatus: "no-auth",
         // for application type, set to "backend" or "frontend"
         applicationType: "backend",
         // for example kotak, bob, ta,
