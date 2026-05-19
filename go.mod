@@ -1,6 +1,6 @@
 module webhook-dispatcher
 
-go 1.22.0
+go 1.25.0
 
 require (
 	cloud.google.com/go/pubsub v1.50.2
