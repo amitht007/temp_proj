@@ -71,7 +71,7 @@ func main() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		startHeartbeatServer(ctx)
+		startHeartbeatServer(ctx, cfg)
 	}()
 
 	// ── 6. Start the subscriber with exponential backoff ────────────────
@@ -100,7 +100,7 @@ func main() {
 			delay = baseDelay
 
 			// Start blocks until ctx is cancelled or an error occurs
-			err = subscriber.Start(ctx, pubsubClient, cfg.PubSubSubscriptionID, cfg.WebhookMaxConcurrent, cfg.WebhookURL, cfg.WebhookSecret)
+			err = subscriber.Start(ctx, pubsubClient, cfg.PubSubSubscriptionID, cfg.WebhookMaxConcurrent, cfg.WebhookURL, cfg.EncryptionKey, cfg.EncryptPayload)
 
 			// Close client as we're done with this instance
 			pubsubClient.Close()
@@ -155,11 +155,27 @@ func main() {
 }
 
 // startHeartbeatServer runs a minimal HTTP server that exposes a single
-// liveness probe endpoint at GET /HbtChk.
+// liveness probe endpoint dynamically configured from config.json.
 // It blocks until ctx is cancelled, then performs a clean shutdown.
-func startHeartbeatServer(ctx context.Context) {
+func startHeartbeatServer(ctx context.Context, cfg *config.Config) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/oxymoney/webhook-dispatcher/api/HbtChk", func(w http.ResponseWriter, r *http.Request) {
+
+	path := "/HbtChk"
+	method := "GET"
+	if ep, ok := cfg.Endpoints["health_check"]; ok {
+		if ep.Path != "" {
+			path = ep.Path
+		}
+		if ep.Method != "" {
+			method = ep.Method
+		}
+	}
+
+	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != method {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
@@ -175,9 +191,9 @@ func startHeartbeatServer(ctx context.Context) {
 
 	// Start listening in a nested goroutine so we can block on ctx below.
 	go func() {
-		slog.Info("Heartbeat server listening", "addr", srv.Addr, "path", "/HbtChk")
+		slog.Info("Server listening", "addr", srv.Addr, "path", path)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("Heartbeat server error", "error", err)
+			slog.Error("Server error", "error", err)
 		}
 	}()
 

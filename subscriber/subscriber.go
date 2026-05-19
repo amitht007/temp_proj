@@ -26,7 +26,8 @@ func Start(
 	subID string,
 	maxConcurrent int,
 	webhookURL string,
-	webhookSecret string,
+	encryptionKey string,
+	encryptPayload bool,
 ) error {
 	sub := client.Subscription(subID)
 
@@ -87,7 +88,7 @@ func Start(
 		// }
 
 		// ── 3. Dispatch ──────────────────────────────────────────────────
-		if err := dispatcher.Dispatch(ctx, event, webhookURL, webhookSecret); err != nil {
+		if err := dispatcher.Dispatch(ctx, event, webhookURL, encryptionKey, encryptPayload); err != nil {
 			// dispatcher.Dispatch already logged the failure with full attributes.
 			msg.Nack()
 			return

@@ -1,52 +1,58 @@
 {
-  "dev": {
-    "gcp_project_id": "local-test-project",
-    "pubsub_subscription_id": "flipkart-terminal-events-sub",
-    "webhook_url": "http://localhost:9090/webhooks/payment",
-    "webhook_secret": "dev-hmac-secret-change-me",
-    "webhook_max_concurrent": 20,
-    "log_level": "debug",
-    "log_format": "text",
-    "database_url": ""
-  },
-  "stage": {
-    "gcp_project_id": "isu-internal",
-    "pubsub_subscription_id": "payment-terminal-events-sub",
-    "webhook_url": "https://stage-receiver.internal/webhooks/payment",
-    "webhook_secret": "stage-hmac-secret-change-me",
-    "webhook_max_concurrent": 10,
-    "log_level": "info",
-    "log_format": "json",
-    "database_url": ""
-  },
-  "uat": {
-    "gcp_project_id": "your-project-uat",
-    "pubsub_subscription_id": "payment-terminal-events-sub",
-    "webhook_url": "https://uat-receiver.internal/webhooks/payment",
-    "webhook_secret": "uat-hmac-secret-change-me",
-    "webhook_max_concurrent": 10,
-    "log_level": "info",
-    "log_format": "json",
-    "database_url": ""
-  },
-  "dc": {
-    "gcp_project_id": "your-project-prod",
-    "pubsub_subscription_id": "payment-terminal-events-sub",
-    "webhook_url": "https://dc-receiver.internal/webhooks/payment",
-    "webhook_secret": "dc-prod-hmac-secret-change-me",
-    "webhook_max_concurrent": 20,
-    "log_level": "warn",
-    "log_format": "json",
-    "database_url": ""
-  },
-  "dr": {
-    "gcp_project_id": "your-project-prod",
-    "pubsub_subscription_id": "payment-terminal-events-sub",
-    "webhook_url": "https://dr-receiver.internal/webhooks/payment",
-    "webhook_secret": "dr-prod-hmac-secret-change-me",
-    "webhook_max_concurrent": 20,
-    "log_level": "warn",
-    "log_format": "json",
-    "database_url": ""
-  }
+    "dev":  {
+                "gcp_project_id":  "local-test-project",
+                "pubsub_subscription_id":  "flipkart-terminal-events-sub",
+                "webhook_url":  "http://localhost:9090/webhooks/payment",
+                "webhook_max_concurrent":  20,
+                "log_level":  "debug",
+                "log_format":  "text",
+                "database_url":  "",
+                "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
+            },
+    "stage":  {
+                  "gcp_project_id":  "isu-internal",
+                  "pubsub_subscription_id":  "payment-terminal-events-sub",
+                  "webhook_url":  "https://stage-receiver.internal/webhooks/payment",
+                  "webhook_max_concurrent":  10,
+                  "log_level":  "info",
+                  "log_format":  "json",
+                  "database_url":  "",
+                  "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
+              },
+    "uat":  {
+                "gcp_project_id":  "isu-internal",
+                "pubsub_subscription_id":  "payment-terminal-events-sub",
+                "webhook_url":  "https://uat-receiver.internal/webhooks/payment",
+                "webhook_max_concurrent":  10,
+                "log_level":  "info",
+                "log_format":  "json",
+                "database_url":  "",
+                "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
+            },
+    "dc":  {
+               "gcp_project_id":  "isu-internal",
+               "pubsub_subscription_id":  "payment-terminal-events-sub",
+               "webhook_url":  "https://dc-receiver.internal/webhooks/payment",
+               "webhook_max_concurrent":  20,
+               "log_level":  "warn",
+               "log_format":  "json",
+               "database_url":  "",
+               "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
+           },
+    "dr":  {
+               "gcp_project_id":  "your-project-prod",
+               "pubsub_subscription_id":  "payment-terminal-events-sub",
+               "webhook_url":  "https://dr-receiver.internal/webhooks/payment",
+               "webhook_max_concurrent":  20,
+               "log_level":  "warn",
+               "log_format":  "json",
+               "database_url":  "",
+               "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
+           },
+    "endpoints":  {
+                      "health_check":  {
+                                           "path":  "/oxymoney/webhook-dispatcher/api/HbtChk",
+                                           "method":  "GET"
+                                       }
+                  }
 }

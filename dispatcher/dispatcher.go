@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"time"
 
-	"webhook-dispatcher/signer"
+	"webhook-dispatcher/utils"
 )
 
 // httpClient is a package-level client shared across all dispatch calls.
@@ -44,9 +44,7 @@ type PaymentEvent struct {
 	CreatedAt     string `json:"created_at"`
 }
 
-// WebhookPayload is the outgoing JSON body delivered to the merchant endpoint.
-// Field mapping: order_id ← ref_id, gateway_ref_no ← reference_no,
-// connector ← connector_code, timestamp ← created_at.
+// WebhookPayload is the original data structure. Now used as the inner plaintext.
 type WebhookPayload struct {
 	Event        string `json:"event"`
 	TxnID        string `json:"txn_id"`
@@ -59,72 +57,80 @@ type WebhookPayload struct {
 	Timestamp    string `json:"timestamp"`
 }
 
-// Dispatch maps event → WebhookPayload, signs it, and POSTs it to webhookURL.
-//
-// Security contract:
-//   - webhookURL is parsed; only the domain is ever written to logs.
-//   - webhookSecret is never logged.
-//
-// Return semantics:
-//   - nil   → HTTP 2xx received; caller should ACK the Pub/Sub message.
-//   - error → network failure, timeout, or non-2xx; caller should NACK.
-func Dispatch(ctx context.Context, event PaymentEvent, webhookURL string, webhookSecret string) error {
+// EncryptedPayload is what actually gets sent.
+type EncryptedPayload struct {
+	RequestData string `json:"RequestData"`
+}
+
+// Dispatch maps event → WebhookPayload, conditionally encrypts it, and POSTs it.
+func Dispatch(ctx context.Context, event PaymentEvent, webhookURL string, encryptionKey string, encryptPayload bool) error {
 	start := time.Now()
 
-	// ── 1. Parse domain for safe logging (NEVER log full URL or secret) ──
+	// ── 1. Parse domain & URI ──
 	domain := parseDomain(webhookURL)
+	u, err := url.Parse(webhookURL)
+	if err != nil {
+		return fmt.Errorf("invalid webhook url: %w", err)
+	}
+	uri := u.Path
+	_ = uri // unused
 
-	// ── 2. Map incoming event → outgoing payload ─────────────────────────
+	// ── 2. Map incoming event → outgoing plaintext payload ────────────────
 	evtName := "payment.failed"
 	if event.Status == "success" {
 		evtName = "payment.success"
 	}
 
-	payload := WebhookPayload{
+	plaintextPayload := WebhookPayload{
 		Event:        evtName,
 		TxnID:        event.TxnID,
-		OrderID:      event.RefID,        // ref_id → order_id
+		OrderID:      event.RefID,
 		Status:       event.Status,
 		Amount:       event.Amount,
 		Currency:     event.Currency,
-		GatewayRefNo: event.ReferenceNo,  // reference_no → gateway_ref_no
-		Connector:    event.ConnectorCode, // connector_code → connector
-		Timestamp:    event.CreatedAt,     // created_at → timestamp
+		GatewayRefNo: event.ReferenceNo,
+		Connector:    event.ConnectorCode,
+		Timestamp:    event.CreatedAt,
 	}
 
-	body, err := json.Marshal(payload)
+	plaintextBytes, err := json.Marshal(plaintextPayload)
 	if err != nil {
-		// Static struct — this should never happen in practice.
-		slog.Error("failed to marshal webhook payload",
-			"merchant_id", event.MerchantID,
-			"txn_id", event.TxnID,
-			"order_id", event.RefID,
-			"error", err,
-		)
 		return fmt.Errorf("marshal webhook payload: %w", err)
 	}
 
-	// ── 3. Sign the payload ──────────────────────────────────────────────
-	now := time.Now().Unix()
-	sig := signer.GenerateSignature(body, webhookSecret)
+	// ── 3. Conditionally encrypt the payload ────────────────────────────
+	var body []byte
+	if encryptPayload {
+		encryptedStr, err := utils.Encrypt(encryptionKey, string(plaintextBytes))
+		if err != nil {
+			return fmt.Errorf("encryption failed: %w", err)
+		}
+
+		requestBody := EncryptedPayload{
+			RequestData: encryptedStr,
+		}
+		body, err = json.Marshal(requestBody)
+		if err != nil {
+			return fmt.Errorf("marshal encrypted payload: %w", err)
+		}
+	} else {
+		body = plaintextBytes
+	}
 
 	// ── 4. Build the HTTP request ────────────────────────────────────────
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
 	if err != nil {
-		slog.Error("failed to build http request",
-			"merchant_id", event.MerchantID,
-			"txn_id", event.TxnID,
-			"order_id", event.RefID,
-			"webhook_domain", domain,
-			"error", err,
-		)
 		return fmt.Errorf("build http request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Webhook-Signature", sig)
-	req.Header.Set("X-Timestamp", fmt.Sprintf("%d", now))
-	req.Header.Set("X-Txn-Id", event.TxnID)
+	req.Header.Set("Accept", "application/json")
+	
+	// Set business logic identifiers
+	req.Header.Set("transactionid", event.TxnID)
+	req.Header.Set("orderId", event.RefID)
+	req.Header.Set("merchantId", event.MerchantID)
+	req.Header.Set("authcTxnId", event.TxnID)
 
 	// ── 5. Execute the request ───────────────────────────────────────────
 	resp, err := httpClient.Do(req)

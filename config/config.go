@@ -18,13 +18,22 @@ type Config struct {
 	// Single-tenant mode: webhook target is globally configured here.
 	// Re-enable DatabaseURL + per-merchant DB lookup when switching to multi-tenant.
 	WebhookURL    string
-	WebhookSecret string
+	EncryptionKey string
+	EncryptPayload bool
 
 	// DatabaseURL string  // ← re-enable for multi-tenant DB lookup
 
 	WebhookMaxConcurrent int
 	LogLevel             string
 	LogFormat            string
+
+	Endpoints map[string]Endpoint
+}
+
+// Endpoint represents an API endpoint configuration.
+type Endpoint struct {
+	Path   string `json:"path"`
+	Method string `json:"method"`
 }
 
 // envBlock mirrors one environment entry inside config.json.
@@ -34,7 +43,7 @@ type envBlock struct {
 
 	// Single-tenant webhook target — globally shared per environment.
 	WebhookURL    string `json:"webhook_url"`
-	WebhookSecret string `json:"webhook_secret"`
+	EncryptionKey string `json:"encryption_key"`
 
 	// DatabaseURL is retained in config.json for future multi-tenant use.
 	DatabaseURL string `json:"database_url"` // ← currently unused
@@ -89,18 +98,31 @@ func LoadConfig() *Config {
 		panic(fmt.Sprintf("cannot read config file %q: %v", configPath, err))
 	}
 
-	var allEnvs map[string]envBlock
-	if err := json.Unmarshal(raw, &allEnvs); err != nil {
+	var rawConfig map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawConfig); err != nil {
 		panic(fmt.Sprintf("cannot parse config file %q: %v", configPath, err))
 	}
 
+	// ── Step 3.5: parse endpoints ────────────────────────────────────────
+	var endpoints map[string]Endpoint
+	if epRaw, ok := rawConfig["endpoints"]; ok {
+		if err := json.Unmarshal(epRaw, &endpoints); err != nil {
+			panic(fmt.Sprintf("cannot parse endpoints in config file: %v", err))
+		}
+	}
+
 	// ── Step 4: pick the active environment block ─────────────────────────
-	block, ok := allEnvs[appEnv]
+	envRaw, ok := rawConfig[appEnv]
 	if !ok {
 		panic(fmt.Sprintf(
 			"no configuration block found for environment %q in %s",
 			appEnv, configPath,
 		))
+	}
+
+	var block envBlock
+	if err := json.Unmarshal(envRaw, &block); err != nil {
+		panic(fmt.Sprintf("cannot parse environment block %q: %v", appEnv, err))
 	}
 
 	// ── Step 5: validate required fields ─────────────────────────────────
@@ -131,15 +153,22 @@ func LoadConfig() *Config {
 		block.LogFormat = "json"
 	}
 
+	encryptPayload := false
+	if strings.ToLower(strings.TrimSpace(os.Getenv("ENCRYPT_PAYLOAD"))) == "true" {
+		encryptPayload = true
+	}
+
 	return &Config{
 		AppEnv:               appEnv,
 		GCPProjectID:         block.GCPProjectID,
 		PubSubSubscriptionID: block.PubSubSubscriptionID,
 		WebhookURL:           block.WebhookURL,
-		WebhookSecret:        block.WebhookSecret,
+		EncryptionKey:        block.EncryptionKey,
+		EncryptPayload:       encryptPayload,
 		// DatabaseURL: block.DatabaseURL,  // ← re-enable for multi-tenant
 		WebhookMaxConcurrent: block.WebhookMaxConcurrent,
 		LogLevel:             block.LogLevel,
 		LogFormat:            block.LogFormat,
+		Endpoints:            endpoints,
 	}
 }
