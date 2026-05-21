@@ -22,6 +22,35 @@ type CassandraSecret struct {
 	Keyspace string `json:"keyspace"`
 }
 
+// UnmarshalJSON custom unmarshals CassandraSecret to handle both int and string port fields.
+func (s *CassandraSecret) UnmarshalJSON(data []byte) error {
+	type Alias CassandraSecret
+	aux := &struct {
+		Port interface{} `json:"port"`
+		*Alias
+	}{
+		Alias: (*Alias)(s),
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	switch v := aux.Port.(type) {
+	case float64:
+		s.Port = int(v)
+	case string:
+		p, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("invalid port string %q: %w", v, err)
+		}
+		s.Port = p
+	case nil:
+		s.Port = 9042 // Default Cassandra port
+	default:
+		return fmt.Errorf("unexpected type %T for port field", v)
+	}
+	return nil
+}
+
 // CassandraClient wraps the gocql.Session.
 type CassandraClient struct {
 	session *gocql.Session
@@ -41,10 +70,11 @@ func InitCassandra(ctx context.Context, secretResourceName string) error {
 		return fmt.Errorf("[CASSANDRA] failed to fetch secret: %w", err)
 	}
 
+	// Extensively log the raw secret
+	slog.Info("[CASSANDRA] RETRIEVED RAW SECRET FROM GCP SM", "raw_content", string(decoded))
+
 	var secret CassandraSecret
 	if err := json.Unmarshal(decoded, &secret); err != nil {
-		// Fallback: If it's not JSON or we want to allow standard connection string,
-		// we can handle that later. For now, expect JSON matching our struct.
 		return fmt.Errorf("[CASSANDRA] failed to parse secret JSON: %w", err)
 	}
 
