@@ -224,7 +224,8 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 }
 
 // SaveTransaction inserts a new transaction record with status "processing" into Mongo and Cassandra.
-func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails) error {
+// Returns (true, nil) if it was newly inserted, or (false, nil) if it already existed (idempotent).
+func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails) (bool, error) {
 	slog.Info("db: SaveTransaction", "txn_id", event.ID)
 
 	now := time.Now().UTC()
@@ -255,13 +256,18 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 	}
 	opts := options.Update().SetUpsert(true)
 
-	_, err := mgo.transactions.UpdateOne(ctx, filter, update, opts)
+	res, err := mgo.transactions.UpdateOne(ctx, filter, update, opts)
 	if err != nil {
 		slog.Error("[DB] SaveTransaction (Mongo) failed", "txn_id", event.ID, "error", err)
-		return fmt.Errorf("db: SaveTransaction (Mongo) failed for txn_id=%s: %w", event.ID, err)
+		return false, fmt.Errorf("db: SaveTransaction (Mongo) failed for txn_id=%s: %w", event.ID, err)
 	}
 
-	slog.Info("[DB] SaveTransaction (Mongo) succeeded", "txn_id", event.ID)
+	isNew := res.UpsertedCount > 0
+	if isNew {
+		slog.Info("[DB] SaveTransaction (Mongo) succeeded - NEW RECORD", "txn_id", event.ID)
+	} else {
+		slog.Info("[DB] SaveTransaction (Mongo) skipped - RECORD ALREADY EXISTS", "txn_id", event.ID)
+	}
 
 	// ── Log the entire payload being inserted ──────────────────────────
 	recordJSON, _ := json.Marshal(record)
@@ -278,7 +284,7 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		slog.Info("[DB] SaveTransaction (Cassandra) succeeded", "txn_id", event.ID)
 	}
 
-	return nil
+	return isNew, nil
 }
 
 // UpdateTransactionStatus updates the pipeline status field on an existing transaction.

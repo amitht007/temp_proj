@@ -78,22 +78,26 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 
 		// ── 3. Save Transaction to MongoDB (status: processing) ───────────
 		slog.Info("[PIPELINE] Saving transaction to MongoDB", "txn_id", event.ID)
-		if err := db.SaveTransaction(ctx, event, details); err != nil {
+		isNew, err := db.SaveTransaction(ctx, event, details)
+		if err != nil {
 			slog.Error("[PIPELINE] Failed to save transaction", "txn_id", event.ID, "error", err)
 			msg.Nack()
 			return
 		}
-		slog.Info("[PIPELINE] Transaction saved to MongoDB", "txn_id", event.ID)
-
-		// ── 4. Fire Wallet Credit (async) ─────────────────────────────────
-		slog.Info("[PIPELINE] Firing wallet credit request (async)",
-			"txn_id", event.ID,
-			"wallet_id", details.WalletID,
-			"user_id", details.UserID,
-			"internal_wallet_url", internalWalletURL,
-			"callback_url", walletCallbackURL,
-		)
-		go dispatcher.FireWalletCredit(event, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL)
+		
+		// ── 4. Fire Wallet Credit (async) ONLY if this is a new message ───
+		if isNew {
+			slog.Info("[PIPELINE] Firing wallet credit request (async)",
+				"txn_id", event.ID,
+				"wallet_id", details.WalletID,
+				"user_id", details.UserID,
+				"internal_wallet_url", internalWalletURL,
+				"callback_url", walletCallbackURL,
+			)
+			go dispatcher.FireWalletCredit(event, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL)
+		} else {
+			slog.Info("[PIPELINE] Skipping wallet credit, transaction already exists (Idempotent replay)", "txn_id", event.ID)
+		}
 
 		// ── 5. Dispatch Webhook ───────────────────────────────────────────
 		if details.WebhookURL == "" {
