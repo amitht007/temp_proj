@@ -194,6 +194,30 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 	`
 
 	amount, _ := strconv.ParseFloat(string(record.Amount), 64)
+	walletIDStr := fmt.Sprintf("%d", record.WalletID)
+
+	// ── Log the exact payload being inserted into Cassandra ─────────────
+	cassPayload := map[string]interface{}{
+		"id":                    record.TxnID,
+		"merchant_id":           record.MerchantID,
+		"connector_code":        record.ConnectorCode,
+		"reference_no":          record.ReferenceNo,
+		"ref_id":                record.RefID,
+		"amount":                amount,
+		"currency":              record.Currency,
+		"status":                record.Status,
+		"message":               record.Message,
+		"created_at":            record.CreatedAt,
+		"updated_at":            record.UpdatedAt,
+		"rrn":                   record.RRN,
+		"user_id":               record.UserID,
+		"wallet_id":             walletIDStr,
+		"wallet_transaction_id": record.WalletTransactionID,
+		"param1":                "",
+		"param2":                "",
+	}
+	cassPayloadBytes, _ := json.Marshal(cassPayload)
+	slog.Info("[CASSANDRA] Executing INSERT query", "txn_id", record.TxnID, "query_payload", string(cassPayloadBytes))
 
 	err := cass.session.Query(query,
 		record.TxnID,
@@ -203,13 +227,13 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 		record.RefID,
 		amount,
 		record.Currency,
-		record.Status, 
+		record.Status,
 		record.Message,
 		record.CreatedAt,
 		record.UpdatedAt,
-		"", // RRN not saved in mongo record yet?
+		record.RRN,
 		record.UserID,
-		fmt.Sprintf("%d", record.WalletID),
+		walletIDStr,
 		record.WalletTransactionID,
 		"", // param1
 		"", // param2
