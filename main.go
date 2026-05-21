@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"math/rand"
 	"net/http"
@@ -217,13 +218,26 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config) {
 	}
 
 	mux.HandleFunc(cbPath, func(w http.ResponseWriter, r *http.Request) {
+		slog.Info("[CALLBACK API] Received incoming request", "method", r.Method, "url", r.URL.String())
+		
 		if r.Method != cbMethod {
+			slog.Warn("[CALLBACK API] Rejected due to invalid method", "expected", cbMethod, "got", r.Method)
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
 
+		// Read raw body for logging
+		rawBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			slog.Error("[CALLBACK API] Failed to read request body", "error", err)
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+		slog.Info("[CALLBACK API] Raw payload received", "body", string(rawBody))
+
 		var payload db.WalletCallbackPayload
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		if err := json.Unmarshal(rawBody, &payload); err != nil {
+			slog.Error("[CALLBACK API] JSON decode failed", "error", err, "body", string(rawBody))
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}

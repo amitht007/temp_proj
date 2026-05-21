@@ -210,7 +210,14 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 
 	// ── Parse UserID into string ──
 	if details.UserIDRaw != nil {
-		details.UserID = fmt.Sprintf("%v", details.UserIDRaw)
+		switch v := details.UserIDRaw.(type) {
+		case float64:
+			details.UserID = fmt.Sprintf("%.0f", v)
+		case int, int32, int64:
+			details.UserID = fmt.Sprintf("%d", v)
+		default:
+			details.UserID = fmt.Sprintf("%v", v)
+		}
 	}
 
 	slog.Info("[DB] FetchMerchantDetails success",
