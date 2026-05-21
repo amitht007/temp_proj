@@ -61,7 +61,7 @@ func main() {
 
 	// ── 4. Initialize Database Connection ───────────────────────────────
 	if cfg.MongoDBSM != "" {
-		err := db.Init(ctx, cfg.MongoDBSM, "webhook-dispatcher", "mpurse_db")
+		err := db.Init(ctx, cfg.MongoDBSM, "webhook-dispatcher", "isu_mpurse_db")
 		if err != nil {
 			slog.Error("Failed to initialize MongoDB (transactions)", "error", err)
 			os.Exit(1)
@@ -72,7 +72,7 @@ func main() {
 	}
 
 	if cfg.OnboardingDBSM != "" {
-		err := db.InitOnboarding(ctx, cfg.OnboardingDBSM, "mpurse_db")
+		err := db.InitOnboarding(ctx, cfg.OnboardingDBSM, "isu_mpurse_db")
 		if err != nil {
 			slog.Error("Failed to initialize onboarding MongoDB (merchants)", "error", err)
 			os.Exit(1)

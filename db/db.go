@@ -115,6 +115,24 @@ func InitOnboarding(ctx context.Context, secretResourceName string, database str
 	databaseHandle := mongoClient.Database(database)
 	slog.Info("db.InitOnboarding: MongoDB connected successfully", "database", database, "replica_set", secret.ReplSet)
 
+	// ── DIAGNOSTIC: List all databases this credential can access ─────────
+	dbNames, err := mongoClient.ListDatabaseNames(ctx, bson.M{})
+	if err != nil {
+		slog.Warn("db.InitOnboarding: [DIAGNOSTIC] could not list databases", "error", err)
+	} else {
+		slog.Info("db.InitOnboarding: [DIAGNOSTIC] accessible databases", "databases", dbNames)
+	}
+
+	// ── DIAGNOSTIC: List collections in the target database ───────────────
+	collNames, err := databaseHandle.ListCollectionNames(ctx, bson.M{})
+	if err != nil {
+		slog.Warn("db.InitOnboarding: [DIAGNOSTIC] could not list collections in target database",
+			"database", database, "error", err)
+	} else {
+		slog.Info("db.InitOnboarding: [DIAGNOSTIC] collections in target database",
+			"database", database, "collections", collNames)
+	}
+
 	onb = &Client{
 		mongo:     mongoClient,
 		database:  database,
