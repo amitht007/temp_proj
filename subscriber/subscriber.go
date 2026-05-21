@@ -43,7 +43,7 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 		slog.Info("[PUBSUB] Parsed payment event",
 			"txn_id", event.ID,
 			"merchant_id", event.MerchantID,
-			"amount", event.Amount,
+			"amount", string(event.Amount),
 			"currency", event.Currency,
 			"status", event.Status,
 			"ref_id", event.RefID,
