@@ -62,6 +62,14 @@ type WebhookPayload struct {
 	Timestamp    string `json:"timestamp"`
 }
 
+// SafeString dereferences a string pointer safely.
+func SafeString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 // EncryptedPayload is what actually gets sent.
 type EncryptedPayload struct {
 	RequestData string `json:"RequestData"`
@@ -93,7 +101,7 @@ func DispatchWebhook(ctx context.Context, event PaymentEvent, webhookURL string,
 		Status:       event.Status,
 		Amount:       event.Amount,
 		Currency:     event.Currency,
-		GatewayRefNo: event.ReferenceNo,
+		GatewayRefNo: SafeString(event.ReferenceNo),
 		Connector:    event.ConnectorCode,
 		Timestamp:    event.CreatedAt,
 	}

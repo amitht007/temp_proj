@@ -205,20 +205,23 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 	now := time.Now().UTC()
 
 	record := TransactionRecord{
-		TxnID:         event.ID,
-		MerchantID:    event.MerchantID,
-		RefID:         event.RefID,
-		ReferenceNo:   event.ReferenceNo,
-		ConnectorCode: event.ConnectorCode,
-		Status:        "processing",
-		PaymentStatus: event.Status,
-		Amount:        event.Amount,
-		Currency:      event.Currency,
-		WalletID:      details.WalletID,
-		UserID:        details.UserID,
-		WebhookURL:    details.WebhookURL,
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		TxnID:               event.ID,
+		MerchantID:          event.MerchantID,
+		RefID:               event.RefID,
+		ReferenceNo:         dispatcher.SafeString(event.ReferenceNo),
+		ConnectorCode:       event.ConnectorCode,
+		Status:              "processing",
+		PaymentStatus:       event.Status,
+		Amount:              event.Amount,
+		Currency:            event.Currency,
+		WalletID:            details.WalletID,
+		UserID:              details.UserID,
+		WebhookURL:          details.WebhookURL,
+		WalletTransactionID: dispatcher.SafeString(event.WalletTransactionID),
+		Message:             dispatcher.SafeString(event.Message),
+		RRN:                 dispatcher.SafeString(event.RRN),
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
 
 	filter := bson.M{"txn_id": event.ID}
