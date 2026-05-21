@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -215,6 +216,17 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 			details.UserID = fmt.Sprintf("%.0f", v)
 		case int, int32, int64:
 			details.UserID = fmt.Sprintf("%d", v)
+		case string:
+			// If it's stored as a string but in scientific notation (e.g. "6.66665654927354e+15")
+			if strings.Contains(v, "e") || strings.Contains(v, "E") {
+				if fv, err := strconv.ParseFloat(v, 64); err == nil {
+					details.UserID = fmt.Sprintf("%.0f", fv)
+				} else {
+					details.UserID = v
+				}
+			} else {
+				details.UserID = v
+			}
 		default:
 			details.UserID = fmt.Sprintf("%v", v)
 		}
