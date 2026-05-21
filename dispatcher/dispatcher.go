@@ -31,17 +31,22 @@ var httpClient = &http.Client{
 }
 
 // PaymentEvent is the incoming event deserialized from a Pub/Sub message.
-// Field names match the JSON published by super-switch.
 type PaymentEvent struct {
-	TxnID         string `json:"txn_id"`
-	MerchantID    string `json:"merchant_id"`
-	RefID         string `json:"ref_id"`
-	ReferenceNo   string `json:"reference_no"`
-	ConnectorCode string `json:"connector_code"`
-	Status        string `json:"status"`
-	Amount        string `json:"amount"`
-	Currency      string `json:"currency"`
-	CreatedAt     string `json:"created_at"`
+	ID                  string `json:"id"`
+	MerchantID          string `json:"merchant_id"`
+	ConnectorCode       string `json:"connector_code"`
+	ReferenceNo         string `json:"reference_no"`
+	Amount              string `json:"amount"`
+	Currency            string `json:"currency"`
+	Status              string `json:"status"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
+	Message             string `json:"message"`
+	RefID               string `json:"ref_id"`
+	RRN                 string `json:"rrn"`
+	UserID              string `json:"user_id"`
+	WalletID            string `json:"wallet_id"`
+	WalletTransactionID string `json:"wallet_transaction_id"`
 }
 
 // WebhookPayload is the original data structure. Now used as the inner plaintext.
@@ -62,8 +67,8 @@ type EncryptedPayload struct {
 	RequestData string `json:"RequestData"`
 }
 
-// Dispatch maps event → WebhookPayload, conditionally encrypts it, and POSTs it.
-func Dispatch(ctx context.Context, event PaymentEvent, walletID int, userID string, webhookURL string, internalWalletURL string, encryptionKey string, encryptPayload bool) error {
+// DispatchWebhook maps event → WebhookPayload, conditionally encrypts it, and POSTs it.
+func DispatchWebhook(ctx context.Context, event PaymentEvent, webhookURL string, encryptionKey string, encryptPayload bool) error {
 	start := time.Now()
 
 	// ── 1. Parse domain & URI ──
@@ -83,7 +88,7 @@ func Dispatch(ctx context.Context, event PaymentEvent, walletID int, userID stri
 
 	plaintextPayload := WebhookPayload{
 		Event:        evtName,
-		TxnID:        event.TxnID,
+		TxnID:        event.ID,
 		OrderID:      event.RefID,
 		Status:       event.Status,
 		Amount:       event.Amount,
@@ -127,15 +132,12 @@ func Dispatch(ctx context.Context, event PaymentEvent, walletID int, userID stri
 	req.Header.Set("Accept", "application/json")
 
 	// Set business logic identifiers
-	req.Header.Set("transactionid", event.TxnID)
+	req.Header.Set("transactionid", event.ID)
 	req.Header.Set("orderId", event.RefID)
 	req.Header.Set("merchantId", event.MerchantID)
-	req.Header.Set("authcTxnId", event.TxnID)
+	req.Header.Set("authcTxnId", event.ID)
 
-	// ── 5. Fire async wallet credit request ──────────────────────────────
-	go FireWalletCredit(event, walletID, userID, internalWalletURL)
-
-	// ── 6. Execute the request ───────────────────────────────────────────
+	// ── 5. Execute the request ───────────────────────────────────────────
 	resp, err := httpClient.Do(req)
 	durationMS := time.Since(start).Milliseconds()
 
@@ -143,7 +145,7 @@ func Dispatch(ctx context.Context, event PaymentEvent, walletID int, userID stri
 		// Covers timeouts, DNS failures, and all network errors.
 		slog.Error("webhook delivery failed",
 			"merchant_id", event.MerchantID,
-			"txn_id", event.TxnID,
+			"txn_id", event.ID,
 			"order_id", event.RefID,
 			"status", event.Status,
 			"webhook_domain", domain,
@@ -165,7 +167,7 @@ func Dispatch(ctx context.Context, event PaymentEvent, walletID int, userID stri
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		slog.Info("webhook delivered",
 			"merchant_id", event.MerchantID,
-			"txn_id", event.TxnID,
+			"txn_id", event.ID,
 			"order_id", event.RefID,
 			"status", event.Status,
 			"webhook_domain", domain,
@@ -179,7 +181,7 @@ func Dispatch(ctx context.Context, event PaymentEvent, walletID int, userID stri
 	// Non-2xx → treat as a delivery failure so the caller can NACK.
 	slog.Error("merchant returned non-2xx",
 		"merchant_id", event.MerchantID,
-		"txn_id", event.TxnID,
+		"txn_id", event.ID,
 		"order_id", event.RefID,
 		"status", event.Status,
 		"webhook_domain", domain,
@@ -226,7 +228,7 @@ type WalletCreditResponse struct {
 }
 
 // FireWalletCredit makes an asynchronous HTTP POST request to credit the wallet.
-func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalWalletURL string) {
+func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalWalletURL string, callbackURL string) {
 	// Parse amount to float (assuming it's a string like "1.00")
 	var amt float64
 	fmt.Sscanf(event.Amount, "%f", &amt)
@@ -235,25 +237,25 @@ func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalW
 		WalletID:          walletID,
 		Amount:            amt,
 		ApiWalletID:       0,
-		TxnID:             event.TxnID,
+		TxnID:             event.ID,
 		IsSL:              true,
 		TransactionType:   "IMPS_FUND_TRANSFER",
 		UserID:            userID,
 		ApiUserID:         "",
 		ContraWalletID:    "",
 		ContraApiWalletID: "",
-		CallBackURL:       "",
+		CallBackURL:       callbackURL,
 	}
 
 	body, err := json.Marshal(reqPayload)
 	if err != nil {
-		slog.Error("failed to marshal wallet credit request", "txn_id", event.TxnID, "error", err)
+		slog.Error("failed to marshal wallet credit request", "txn_id", event.ID, "error", err)
 		return
 	}
 
 	req, err := http.NewRequest(http.MethodPost, internalWalletURL, bytes.NewReader(body))
 	if err != nil {
-		slog.Error("failed to create wallet credit request", "txn_id", event.TxnID, "error", err)
+		slog.Error("failed to create wallet credit request", "txn_id", event.ID, "error", err)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -261,7 +263,7 @@ func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalW
 	// Execute request
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		slog.Error("wallet credit request failed", "txn_id", event.TxnID, "error", err)
+		slog.Error("wallet credit request failed", "txn_id", event.ID, "error", err)
 		return
 	}
 
@@ -274,15 +276,15 @@ func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalW
 	if resp.StatusCode == http.StatusOK {
 		var successResp WalletCreditResponse
 		if err := json.NewDecoder(resp.Body).Decode(&successResp); err != nil {
-			slog.Warn("wallet credit succeeded but failed to parse response", "txn_id", event.TxnID)
+			slog.Warn("wallet credit succeeded but failed to parse response", "txn_id", event.ID)
 			return
 		}
 		slog.Info("wallet credit successful",
-			"txn_id", event.TxnID,
+			"txn_id", event.ID,
 			"wallet_txn_id", successResp.WalletTransactionID,
 			"wallet_status", successResp.WalletStatus,
 		)
 	} else {
-		slog.Error("wallet credit returned non-200", "txn_id", event.TxnID, "status", resp.StatusCode)
+		slog.Error("wallet credit returned non-200", "txn_id", event.ID, "status", resp.StatusCode)
 	}
 }

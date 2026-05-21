@@ -21,6 +21,8 @@ type Config struct {
 	InternalWalletURL string
 	EncryptionKey     string
 	EncryptPayload    bool
+	CassandraSS       string
+	WalletCallbackURL string
 
 	// DatabaseURL string  // ← re-enable for multi-tenant DB lookup
 
@@ -46,6 +48,8 @@ type envBlock struct {
 	WebhookURL        string `json:"webhook_url"`
 	InternalWalletURL string `json:"internal_wallet_url"`
 	EncryptionKey     string `json:"encryption_key"`
+	CassandraSS       string `json:"cassandra_ss"`
+	WalletCallbackURL string `json:"wallet_callback_url"`
 
 	// DatabaseURL is retained in config.json for future multi-tenant use.
 	DatabaseURL string `json:"database_url"` // ← currently unused
@@ -168,6 +172,8 @@ func LoadConfig() *Config {
 		InternalWalletURL:    block.InternalWalletURL,
 		EncryptionKey:        block.EncryptionKey,
 		EncryptPayload:       encryptPayload,
+		CassandraSS:          block.CassandraSS,
+		WalletCallbackURL:    block.WalletCallbackURL,
 		// DatabaseURL: block.DatabaseURL,  // ← re-enable for multi-tenant
 		WebhookMaxConcurrent: block.WebhookMaxConcurrent,
 		LogLevel:             block.LogLevel,

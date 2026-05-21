@@ -1,67 +1,77 @@
 {
-    "dev": {
-        "gcp_project_id": "local-test-project",
-        "pubsub_subscription_id": "flipkart-terminal-events-sub",
-        "webhook_url": "http://localhost:9090/webhooks/payment",
-        "webhook_max_concurrent": 20,
-        "log_level": "debug",
-        "log_format": "text",
-        "database_url": "",
-        "encryption_key": "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
-        "internal_wallet_url": "https://internal-wallet-service.local/credit"
-    },
-    "stage": {
-        "gcp_project_id": "isu-internal",
-        "pubsub_subscription_id": "payment-terminal-events-sub",
-        "webhook_url": "https://stage-receiver.internal/webhooks/payment",
-        "webhook_max_concurrent": 10,
-        "log_level": "info",
-        "log_format": "json",
-        "database_url": "",
-        "encryption_key": "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
-        "internal_wallet_url": "https://internal-wallet-service.local/credit"
-    },
-    "uat": {
-        "gcp_project_id": "mpurse-496008",
-        "pubsub_subscription_id": "payment-terminal-events-sub",
-        "webhook_url": "https://uat-receiver.internal/webhooks/payment",
-        "webhook_max_concurrent": 10,
-        "log_level": "info",
-        "log_format": "json",
-        "database_url": "",
-        "encryption_key": "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
-        "internal_wallet_url": "https://cbsgateway-stage.iserveu.online/nsdlma/wallet2/doCredit"
-    },
-    "dc": {
-        "gcp_project_id": "isu-internal",
-        "pubsub_subscription_id": "payment-terminal-events-sub",
-        "webhook_url": "https://dc-receiver.internal/webhooks/payment",
-        "webhook_max_concurrent": 20,
-        "log_level": "warn",
-        "log_format": "json",
-        "database_url": "",
-        "encryption_key": "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
-        "internal_wallet_url": "https://internal-wallet-service.local/credit"
-    },
-    "dr": {
-        "gcp_project_id": "your-project-prod",
-        "pubsub_subscription_id": "payment-terminal-events-sub",
-        "webhook_url": "https://dr-receiver.internal/webhooks/payment",
-        "webhook_max_concurrent": 20,
-        "log_level": "warn",
-        "log_format": "json",
-        "database_url": "",
-        "encryption_key": "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
-        "internal_wallet_url": "https://internal-wallet-service.local/credit"
-    },
-    "endpoints": {
-        "health_check": {
-            "path": "/mpurse/webhook-dispatcher/api/HbtChk",
-            "method": "GET"
-        },
-        "callback": {
-            "path": "/mpurse/webhook-dispatcher/api/callback",
-            "method": "POST"
-        }
-    }
+    "dev":  {
+                "gcp_project_id":  "local-test-project",
+                "pubsub_subscription_id":  "flipkart-terminal-events-sub",
+                "webhook_url":  "http://localhost:9090/webhooks/payment",
+                "webhook_max_concurrent":  20,
+                "log_level":  "debug",
+                "log_format":  "text",
+                "mongo_db_sm":  "",
+                "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+                "internal_wallet_url":  "https://internal-wallet-service.local/credit",
+                "cassandra_ss":  "",
+                "wallet_callback_url":  "http://localhost:8080/mpurse/webhook-dispatcher/api/callback"
+            },
+    "stage":  {
+                  "gcp_project_id":  "isu-internal",
+                  "pubsub_subscription_id":  "payment-terminal-events-sub",
+                  "webhook_url":  "https://stage-receiver.internal/webhooks/payment",
+                  "webhook_max_concurrent":  10,
+                  "log_level":  "info",
+                  "log_format":  "json",
+                  "mongo_db_sm":  "",
+                  "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+                  "internal_wallet_url":  "https://internal-wallet-service.local/credit",
+                  "cassandra_ss":  "",
+                  "wallet_callback_url":  "http://localhost:8080/mpurse/webhook-dispatcher/api/callback"
+              },
+    "uat":  {
+                "gcp_project_id":  "mpurse-496008",
+                "pubsub_subscription_id":  "payment-terminal-events-uat-sub",
+                "webhook_url":  "https://uat-receiver.internal/webhooks/payment",
+                "webhook_max_concurrent":  10,
+                "log_level":  "info",
+                "log_format":  "json",
+                "mongo_db_sm":  "",
+                "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+                "internal_wallet_url":  "https://cbsgateway-stage.iserveu.online/nsdlma/wallet2/doCredit",
+                "cassandra_ss":  "projects/88933821705/secrets/cassandra-uat-cs_mpurse_super_switch_redev_rust_uat_rw-user/versions/latest",
+                "wallet_callback_url":  "http://localhost:8080/mpurse/webhook-dispatcher/api/callback"
+            },
+    "dc":  {
+               "gcp_project_id":  "isu-internal",
+               "pubsub_subscription_id":  "payment-terminal-events-sub",
+               "webhook_url":  "https://dc-receiver.internal/webhooks/payment",
+               "webhook_max_concurrent":  20,
+               "log_level":  "warn",
+               "log_format":  "json",
+               "mongo_db_sm":  "",
+               "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+               "internal_wallet_url":  "https://internal-wallet-service.local/credit",
+               "cassandra_ss":  "",
+               "wallet_callback_url":  "http://localhost:8080/mpurse/webhook-dispatcher/api/callback"
+           },
+    "dr":  {
+               "gcp_project_id":  "your-project-prod",
+               "pubsub_subscription_id":  "payment-terminal-events-sub",
+               "webhook_url":  "https://dr-receiver.internal/webhooks/payment",
+               "webhook_max_concurrent":  20,
+               "log_level":  "warn",
+               "log_format":  "json",
+               "mongo_db_sm":  "",
+               "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+               "internal_wallet_url":  "https://internal-wallet-service.local/credit",
+               "cassandra_ss":  "",
+               "wallet_callback_url":  "http://localhost:8080/mpurse/webhook-dispatcher/api/callback"
+           },
+    "endpoints":  {
+                      "health_check":  {
+                                           "path":  "/mpurse/webhook-dispatcher/api/HbtChk",
+                                           "method":  "GET"
+                                       },
+                      "callback":  {
+                                       "path":  "/mpurse/webhook-dispatcher/api/callback",
+                                       "method":  "POST"
+                                   }
+                  }
 }

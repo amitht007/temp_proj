@@ -12,86 +12,68 @@ import (
 	"webhook-dispatcher/dispatcher"
 )
 
-// Start subscribes to the Pub/Sub subscription and dispatches each message
-// concurrently, bounded by the maxConcurrent semaphore.
-//
-// Single-tenant mode: webhookURL and webhookSecret are globally configured
-// and passed in directly — no per-message DB lookup is performed.
-// Re-enable the DB lookup path (see commented blocks below) when switching
-// to multi-tenant operation.
-func Start(
-	ctx context.Context,
-	client *pubsub.Client,
-	// dbPool *pgxpool.Pool,  // ← re-enable for multi-tenant DB lookup
-	subID string,
-	maxConcurrent int,
-	webhookURL string,
-	internalWalletURL string,
-	encryptionKey string,
-	encryptPayload bool,
-) error {
-	sub := client.Subscription(subID)
 
-	// Tell the Pub/Sub client how many unacknowledged messages it may hold in
-	// memory at once. This must match the semaphore size — otherwise the library
-	// could buffer far more messages than we can concurrently dispatch, which
-	// would exhaust memory under load.
+// Start listens for incoming Pub/Sub messages and processes them concurrently.
+func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurrent int, webhookURL string, internalWalletURL string, encryptionKey string, encryptPayload bool, walletCallbackURL string) error {
+	sub := client.Subscription(subID)
 	sub.ReceiveSettings.MaxOutstandingMessages = maxConcurrent
 
-	// Semaphore — limits concurrent in-flight HTTP dispatches to maxConcurrent.
-	// A goroutine blocks here if all slots are occupied.
-	sem := make(chan struct{}, maxConcurrent)
+	slog.Info("Subscriber starting", "subscription", subID, "max_concurrent", maxConcurrent)
 
-	slog.Info("starting pub/sub subscriber",
-		"subscription_id", subID,
-		"max_concurrent", maxConcurrent,
-		"webhook_domain", webhookURL,
-	)
+	err := sub.Receive(ctx, func(ctx context.Context, msg *pubsub.Message) {
+		slog.Debug("received pubsub message", "id", msg.ID)
 
-	return sub.Receive(ctx, func(ctx context.Context, msg *pubsub.Message) {
-		// Acquire semaphore slot; release when this message is done.
-		sem <- struct{}{}
-		defer func() { <-sem }()
+		// Expected payload format: {"message": {...}, "key": "..."}
+		var payload struct {
+			Message dispatcher.PaymentEvent `json:"message"`
+			Key     string                  `json:"key"`
+		}
+		if err := json.Unmarshal(msg.Data, &payload); err != nil {
+			slog.Error("failed to unmarshal pubsub message", "error", err, "data", string(msg.Data))
+			msg.Nack() // Nack so it retries or goes to DLQ
+			return
+		}
 
-		// ── 1. Deserialize Pub/Sub message ───────────────────────────────
-		var event dispatcher.PaymentEvent
-		if err := json.Unmarshal(msg.Data, &event); err != nil {
-			slog.Error("malformed pub/sub message, dropping",
-				"message_id", msg.ID,
-				"error", err,
+		event := payload.Message
+
+		// ── 1. Basic validation ──────────────────────────────────────────
+		if event.MerchantID == "" || event.ID == "" {
+			slog.Warn("invalid event format (missing merchant_id or txn_id)",
+				"merchant_id", event.MerchantID,
+				"txn_id", event.ID,
 			)
-			// Poisoned message — ACK to prevent infinite redelivery.
-			msg.Ack()
+			msg.Ack() // Ack to drop malformed messages
 			return
 		}
 
 		// ── 2. [MOCK] DB Pipeline: Fetch Merchant Details ────────────────────
 		details, err := db.FetchMerchantDetails(ctx, event.MerchantID)
 		if err != nil {
-			slog.Error("failed to fetch merchant details", "txn_id", event.TxnID, "error", err)
+			slog.Error("failed to fetch merchant details", "txn_id", event.ID, "error", err)
 			msg.Nack()
 			return
 		}
 
-		// ── 3. [MOCK] DB Pipeline: Save Transaction (status: processing) ─────
+		// ── 3. DB Pipeline: Save Transaction to MongoDB (status: processing) ──
 		if err := db.SaveTransaction(ctx, event, details); err != nil {
-			slog.Error("failed to save transaction", "txn_id", event.TxnID, "error", err)
+			slog.Error("failed to save transaction", "txn_id", event.ID, "error", err)
 			msg.Nack()
 			return
 		}
 
-		// ── 4. Dispatch Webhook & Wallet Credit ───────────────────────────
-		// We pass the fetched details into Dispatch so it can use them for the Wallet credit
-		if err := dispatcher.Dispatch(ctx, event, details.WalletID, details.UserID, webhookURL, internalWalletURL, encryptionKey, encryptPayload); err != nil {
-			// Update status to failed
-			_ = db.UpdateTransactionStatus(ctx, event.TxnID, "failed")
+		// ── 4. Send request to internal wallet service ───────────────────
+		// We pass the fetched details into the Wallet Credit service
+		go dispatcher.FireWalletCredit(event, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL)
+
+		// ── 5. Dispatch Webhook ──────────────────────────────────────────
+		if err := dispatcher.DispatchWebhook(ctx, event, webhookURL, encryptionKey, encryptPayload); err != nil {
 			msg.Nack()
 			return
 		}
 
-		// ── 5. [MOCK] DB Pipeline: Update Status to Completed ────────────
-		_ = db.UpdateTransactionStatus(ctx, event.TxnID, "completed")
-
+		// ── 6. Ack message on success ────────────────────────────────────
 		msg.Ack()
 	})
+
+	return err
 }
