@@ -177,6 +177,12 @@ func DispatchWebhook(ctx context.Context, event PaymentEvent, webhookURL string,
 	req.Header.Set("authcTxnId", event.ID)
 
 	// ── 5. Execute the request ───────────────────────────────────────────
+	
+	// Log the cURL format for debugging our dispatch to the merchant
+	curlCmd := fmt.Sprintf("curl -X POST '%s' -H 'Content-Type: application/json' -H 'Accept: application/json' -H 'transactionid: %s' -H 'orderId: %s' -H 'merchantId: %s' -H 'authcTxnId: %s' -d '%s'",
+		webhookURL, event.ID, event.RefID, event.MerchantID, event.ID, string(body))
+	slog.Info("[DISPATCH] Firing webhook to merchant cURL", "txn_id", event.ID, "curl", curlCmd)
+	
 	resp, err := httpClient.Do(req)
 	durationMS := time.Since(start).Milliseconds()
 
