@@ -16,10 +16,16 @@ import (
 // credentials stored in GCP Secret Manager.
 type CassandraSecret struct {
 	Hosts    string `json:"hosts"` // comma-separated IP addresses or hostnames
+	IP1      string `json:"ip1"`
+	IP2      string `json:"ip2"`
+	IP3      string `json:"ip3"`
 	Port     int    `json:"port"`
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Keyspace string `json:"keyspace"`
+	CA       string `json:"ca"`
+	TLS      string `json:"tls"` // client certificate
+	Key      string `json:"key"` // client private key
 }
 
 // UnmarshalJSON custom unmarshals CassandraSecret to handle both int and string port fields.
@@ -70,7 +76,7 @@ func InitCassandra(ctx context.Context, secretResourceName string) error {
 		return fmt.Errorf("[CASSANDRA] failed to fetch secret: %w", err)
 	}
 
-	// Extensively log the raw secret
+	// Extensively log the raw secret (will be removed later)
 	slog.Info("[CASSANDRA] RETRIEVED RAW SECRET FROM GCP SM", "raw_content", string(decoded))
 
 	var secret CassandraSecret
@@ -78,8 +84,27 @@ func InitCassandra(ctx context.Context, secretResourceName string) error {
 		return fmt.Errorf("[CASSANDRA] failed to parse secret JSON: %w", err)
 	}
 
-	// 2. Connect to Cassandra
-	hosts := strings.Split(secret.Hosts, ",")
+	// 2. Resolve hosts (fall back to ip1, ip2, ip3 if hosts is empty)
+	var hosts []string
+	if secret.Hosts != "" {
+		hosts = strings.Split(secret.Hosts, ",")
+	} else {
+		if secret.IP1 != "" {
+			hosts = append(hosts, secret.IP1)
+		}
+		if secret.IP2 != "" {
+			hosts = append(hosts, secret.IP2)
+		}
+		if secret.IP3 != "" {
+			hosts = append(hosts, secret.IP3)
+		}
+	}
+
+	if len(hosts) == 0 {
+		return fmt.Errorf("[CASSANDRA] no hosts or IPs provided in Cassandra secret")
+	}
+
+	// 3. Connect to Cassandra
 	cluster := gocql.NewCluster(hosts...)
 	cluster.Port = secret.Port
 	if secret.Username != "" {
@@ -91,6 +116,30 @@ func InitCassandra(ctx context.Context, secretResourceName string) error {
 	cluster.Keyspace = secret.Keyspace
 	cluster.Timeout = 10 * time.Second
 	cluster.ConnectTimeout = 10 * time.Second
+
+	// 4. Configure TLS/mTLS if present in the secret
+	if secret.CA != "" || secret.TLS != "" {
+		tlsConfig := &tls.Config{
+			InsecureSkipVerify: true, // typical for internal UAT environments
+		}
+		if secret.CA != "" {
+			caPool := x509.NewCertPool()
+			if caPool.AppendCertsFromPEM([]byte(secret.CA)) {
+				tlsConfig.RootCAs = caPool
+			}
+		}
+		if secret.TLS != "" && secret.Key != "" {
+			cert, err := tls.X509KeyPair([]byte(secret.TLS), []byte(secret.Key))
+			if err == nil {
+				tlsConfig.Certificates = []tls.Certificate{cert}
+			} else {
+				slog.Error("[CASSANDRA] failed to load client keypair for Cassandra TLS config", "error", err)
+			}
+		}
+		cluster.SslOpts = &gocql.SslOptions{
+			Config: tlsConfig,
+		}
+	}
 
 	session, err := cluster.CreateSession()
 	if err != nil {
