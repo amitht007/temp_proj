@@ -15,8 +15,8 @@ import (
 
 // ── Collection names ──────────────────────────────────────────────────────────
 const (
-	ColMerchants    = "merchants"     // onboarding collection — fetched for wallet info & webhook URL
-	ColTransactions = "transactions"  // audit log for every processed pub/sub message
+	ColMerchants    = "merchants"           // onboarding collection — fetched for wallet info & webhook URL
+	ColTransactions = "transactions_status" // audit log for every processed pub/sub message
 )
 
 // ── Structs ───────────────────────────────────────────────────────────────────

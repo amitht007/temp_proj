@@ -32,21 +32,21 @@ var httpClient = &http.Client{
 
 // PaymentEvent is the incoming event deserialized from a Pub/Sub message.
 type PaymentEvent struct {
-	ID                  string `json:"id"`
-	MerchantID          string `json:"merchant_id"`
-	ConnectorCode       string `json:"connector_code"`
-	ReferenceNo         string `json:"reference_no"`
-	Amount              string `json:"amount"`
-	Currency            string `json:"currency"`
-	Status              string `json:"status"`
-	CreatedAt           string `json:"created_at"`
-	UpdatedAt           string `json:"updated_at"`
-	Message             string `json:"message"`
-	RefID               string `json:"ref_id"`
-	RRN                 string `json:"rrn"`
-	UserID              string `json:"user_id"`
-	WalletID            string `json:"wallet_id"`
-	WalletTransactionID string `json:"wallet_transaction_id"`
+	ID                  string  `json:"id"`
+	MerchantID          string  `json:"merchant_id"`
+	ConnectorCode       string  `json:"connector_code"`
+	ReferenceNo         *string `json:"reference_no"`
+	Amount              string  `json:"amount"`
+	Currency            string  `json:"currency"`
+	Status              string  `json:"status"`
+	CreatedAt           string  `json:"created_at"`
+	UpdatedAt           string  `json:"updated_at"`
+	Message             *string `json:"message"`
+	RefID               string  `json:"ref_id"`
+	RRN                 *string `json:"rrn"`
+	UserID              *string `json:"user_id"`
+	WalletID            *string `json:"wallet_id"`
+	WalletTransactionID *string `json:"wallet_transaction_id"`
 }
 
 // WebhookPayload is the original data structure. Now used as the inner plaintext.
