@@ -108,12 +108,12 @@ func Decrypt(encryptedB64 string, base64Key string) (string, error) {
 func removeNoise(data string) string {
 	lastCurly := strings.LastIndex(data, "}")
 	lastSquare := strings.LastIndex(data, "]")
-	
+
 	last := lastCurly
 	if lastSquare > last {
 		last = lastSquare
 	}
-	
+
 	if last != -1 {
 		return data[:last+1]
 	}

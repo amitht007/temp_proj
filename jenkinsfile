@@ -25,7 +25,7 @@ Main([
             type: "http",
             readinessEnabled: false, // use false if you do not want probes for frontend use false
             livenessEnabled: false, // use false if you do not want probes for frontend use false
-            healthCheckPath: "/oxymoney/webhook-dispatcher/api/HbtChk", //added by developer
+            healthCheckPath: "/mpurse/webhook-dispatcher/api/HbtChk", //added by developer
             readinessInitialDelay: "30", // for jave set 45 and other language set 30
             livenessInitialDelay: "0" // for java set 90 and other language set 0
     ],
@@ -41,68 +41,71 @@ Main([
 
 
 // labels and selectors for the Kubernetes deployment
-    metadata: [
-        // for authentication, set to "auth" or "no-auth" or if both "auth,no-auth" this is for gateway
-        authStatus: "no-auth",
-        // for application type, set to "backend" or "frontend"
-        applicationType: "backend",
-        // for example kotak, bob, ta,
-        organizationName: "oxymoney"
-    ],
+metadata: [
+// for authentication, set to "auth" or "no-auth" or if both "both" this is for gateway
+authStatus: "both",
 
-    // environments configuration
-    // ====< TO BE MAINTAINED BY DEVOPS TEAM >====
-      environments: [
-        dev: [
-            project: "internal-isu-tools",
-            region: "asia-south1-a",
-            cluster: "kubernetes",
-            namespace: "oxymoney-dev",
-            credentialsId: "onprem-creds",
-            artifactCredsId: "internal-isu-tools",
-            registryLocation: "asia-south1-docker.pkg.dev",
-            repositoryName: "onprem-hybrid-repo"
-        ],
-        stage: [
-            project: "internal-isu-tools",
-            region: "asia-south1-a",
-            cluster: "kubernetes",
-            namespace: "oxymoney-stage",
-            credentialsId: "onprem-creds",
-            artifactCredsId: "internal-isu-tools",
-            registryLocation: "asia-south1-docker.pkg.dev",
-            repositoryName: "onprem-hybrid-repo"
-        ],
-        uat: [
-            project: "oxy-money",
-            region: "asia-south1-a",
-            cluster: "oxy-money-cluster",
-            namespace: "oxymoney",
-            credentialsId: "oxy-money",
-            artifactCredsId: "oxy-money",
-            registryLocation: "asia-south1-docker.pkg.dev",
-            repositoryName: "oxy-money"
-        ],
-            release: [
-                project: "isu-oxymoney",
-                region: "asia-south1-a",
-                cluster: "oxymoney-dc-cluster",
-                namespace: "oxymoney",
-                credentialsId: "isu-oxymoney-k8",
-                artifactCredsId: "isu-oxymoney-k8",
-                registryLocation: "asia-south1-docker.pkg.dev",
-                repositoryName: "oxymoney-dc"
-            ],
-            dr: [
-                project: "isu-oxymoney",
-                region: "asia-south2-a",
-                cluster: "oxymoney-dr-cluster",
-                namespace: "oxymoney",
-                credentialsId: "isu-oxymoney-k8",
-                artifactCredsId: "isu-oxymoney-k8",
-                registryLocation: "asia-south2-docker.pkg.dev",
-                repositoryName: "oxymoney-dr"
-            ]
-        ]
-    ]
+// for application type, set to "backend" or "frontend"
+
+applicationType: "backend",
+// for example kotak, bob, ta,mpurse
+organizationName: "mpurse"
+],
+
+// environments configuration
+// ====< TO BE MAINTAINED BY DEVOPS TEAM >====
+environments: [
+dev: [
+project: "internal-isu-tools",
+region: "asia-south1-a",
+cluster: "kubernetes",
+namespace: "mpurse-dev",
+credentialsId: "onprem-creds",
+artifactCredsId: "internal-isu-tools",
+registryLocation: "asia-south1-docker.pkg.dev",
+repositoryName: "onprem-hybrid-repo"
+],
+stage: [
+project: "internal-isu-tools",
+region: "asia-south1-a",
+cluster: "kubernetes",
+namespace: "mpurse-stage",
+credentialsId: "onprem-creds",
+artifactCredsId: "internal-isu-tools",
+registryLocation: "asia-south1-docker.pkg.dev",
+repositoryName: "onprem-hybrid-repo"
+],
+
+uat: [
+project: "mpurse-496008",
+region: "asia-south2-a",
+cluster: "mpurse-uat-dr-cluster",
+namespace: "mpurse-uat",
+credentialsId: "isu-mpurse-id",
+artifactCredsId: "isu-mpurse-id",
+registryLocation: "asia-south2-docker.pkg.dev",
+repositoryName: "mpurse-uat"
+],
+release: [
+project: "mpurse-496008",
+region: "asia-south1-a",
+cluster: "mpurse-dc-cluster",
+namespace: "mpurse",
+credentialsId: "isu-mpurse-id",
+artifactCredsId: "isu-mpurse-id",
+registryLocation: "asia-south1-docker.pkg.dev",
+repositoryName: "mpurse-dc"
+],
+dr: [
+project: "mpurse-496008",
+region: "asia-south2-a",
+cluster: "mpurse-uat-dr-cluster",
+namespace: "mpurse",
+credentialsId: "isu-mpurse-id",
+artifactCredsId: "isu-mpurse-id",
+registryLocation: "asia-south2-docker.pkg.dev",
+repositoryName: "mpurse-dr"
+]]
+
+]
 )

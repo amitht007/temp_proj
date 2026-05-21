@@ -8,7 +8,7 @@ import (
 	"cloud.google.com/go/pubsub"
 	// "github.com/jackc/pgx/v5/pgxpool"  // ← re-enable for multi-tenant DB lookup
 
-	// "webhook-dispatcher/db"  // ← re-enable for multi-tenant DB lookup
+	"webhook-dispatcher/db" // ← re-enabled for MOCK DB pipeline
 	"webhook-dispatcher/dispatcher"
 )
 
@@ -26,6 +26,7 @@ func Start(
 	subID string,
 	maxConcurrent int,
 	webhookURL string,
+	internalWalletURL string,
 	encryptionKey string,
 	encryptPayload bool,
 ) error {
@@ -64,35 +65,32 @@ func Start(
 			return
 		}
 
-		// ── 2. [MULTI-TENANT] Resolve webhook config from DB ─────────────
-		// Uncomment this block and remove the single-tenant lines below
-		// when switching back to per-merchant DB lookup.
-		//
-		// webhookURL, webhookSecret, err := db.GetMerchantWebhook(ctx, dbPool, event.MerchantID)
-		// if err != nil {
-		// 	slog.Error("db error fetching merchant webhook",
-		// 		"merchant_id", event.MerchantID,
-		// 		"txn_id", event.TxnID,
-		// 		"error", err,
-		// 	)
-		// 	msg.Nack()  // Transient DB error — GCP retries later.
-		// 	return
-		// }
-		// if webhookURL == "" {
-		// 	slog.Warn("no webhook configured for merchant, skipping",
-		// 		"merchant_id", event.MerchantID,
-		// 		"txn_id", event.TxnID,
-		// 	)
-		// 	msg.Ack()
-		// 	return
-		// }
-
-		// ── 3. Dispatch ──────────────────────────────────────────────────
-		if err := dispatcher.Dispatch(ctx, event, webhookURL, encryptionKey, encryptPayload); err != nil {
-			// dispatcher.Dispatch already logged the failure with full attributes.
+		// ── 2. [MOCK] DB Pipeline: Fetch Merchant Details ────────────────────
+		details, err := db.FetchMerchantDetails(ctx, event.MerchantID)
+		if err != nil {
+			slog.Error("failed to fetch merchant details", "txn_id", event.TxnID, "error", err)
 			msg.Nack()
 			return
 		}
+
+		// ── 3. [MOCK] DB Pipeline: Save Transaction (status: processing) ─────
+		if err := db.SaveTransaction(ctx, event, details); err != nil {
+			slog.Error("failed to save transaction", "txn_id", event.TxnID, "error", err)
+			msg.Nack()
+			return
+		}
+
+		// ── 4. Dispatch Webhook & Wallet Credit ───────────────────────────
+		// We pass the fetched details into Dispatch so it can use them for the Wallet credit
+		if err := dispatcher.Dispatch(ctx, event, details.WalletID, details.UserID, webhookURL, internalWalletURL, encryptionKey, encryptPayload); err != nil {
+			// Update status to failed
+			_ = db.UpdateTransactionStatus(ctx, event.TxnID, "failed")
+			msg.Nack()
+			return
+		}
+
+		// ── 5. [MOCK] DB Pipeline: Update Status to Completed ────────────
+		_ = db.UpdateTransactionStatus(ctx, event.TxnID, "completed")
 
 		msg.Ack()
 	})

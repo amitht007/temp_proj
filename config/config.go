@@ -17,9 +17,10 @@ type Config struct {
 
 	// Single-tenant mode: webhook target is globally configured here.
 	// Re-enable DatabaseURL + per-merchant DB lookup when switching to multi-tenant.
-	WebhookURL    string
-	EncryptionKey string
-	EncryptPayload bool
+	WebhookURL        string
+	InternalWalletURL string
+	EncryptionKey     string
+	EncryptPayload    bool
 
 	// DatabaseURL string  // ← re-enable for multi-tenant DB lookup
 
@@ -42,8 +43,9 @@ type envBlock struct {
 	PubSubSubscriptionID string `json:"pubsub_subscription_id"`
 
 	// Single-tenant webhook target — globally shared per environment.
-	WebhookURL    string `json:"webhook_url"`
-	EncryptionKey string `json:"encryption_key"`
+	WebhookURL        string `json:"webhook_url"`
+	InternalWalletURL string `json:"internal_wallet_url"`
+	EncryptionKey     string `json:"encryption_key"`
 
 	// DatabaseURL is retained in config.json for future multi-tenant use.
 	DatabaseURL string `json:"database_url"` // ← currently unused
@@ -163,6 +165,7 @@ func LoadConfig() *Config {
 		GCPProjectID:         block.GCPProjectID,
 		PubSubSubscriptionID: block.PubSubSubscriptionID,
 		WebhookURL:           block.WebhookURL,
+		InternalWalletURL:    block.InternalWalletURL,
 		EncryptionKey:        block.EncryptionKey,
 		EncryptPayload:       encryptPayload,
 		// DatabaseURL: block.DatabaseURL,  // ← re-enable for multi-tenant

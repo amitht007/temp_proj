@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"math/rand"
 	"net/http"
@@ -15,7 +16,8 @@ import (
 	"cloud.google.com/go/pubsub"
 
 	"webhook-dispatcher/config"
-	// "webhook-dispatcher/db"  // ← re-enable for multi-tenant DB lookup
+	"webhook-dispatcher/db"
+	// "github.com/jackc/pgx/v5/pgxpool" // ← re-enable for multi-tenant DB lookup
 	"webhook-dispatcher/subscriber"
 )
 
@@ -100,7 +102,7 @@ func main() {
 			delay = baseDelay
 
 			// Start blocks until ctx is cancelled or an error occurs
-			err = subscriber.Start(ctx, pubsubClient, cfg.PubSubSubscriptionID, cfg.WebhookMaxConcurrent, cfg.WebhookURL, cfg.EncryptionKey, cfg.EncryptPayload)
+			err = subscriber.Start(ctx, pubsubClient, cfg.PubSubSubscriptionID, cfg.WebhookMaxConcurrent, cfg.WebhookURL, cfg.InternalWalletURL, cfg.EncryptionKey, cfg.EncryptPayload)
 
 			// Close client as we're done with this instance
 			pubsubClient.Close()
@@ -179,6 +181,50 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	cbPath := "/mpurse/webhook-dispatcher/api/callback"
+	cbMethod := "POST"
+	if ep, ok := cfg.Endpoints["callback"]; ok {
+		if ep.Path != "" {
+			cbPath = ep.Path
+		}
+		if ep.Method != "" {
+			cbMethod = strings.ToUpper(ep.Method)
+		}
+	}
+
+	mux.HandleFunc(cbPath, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != cbMethod {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var payload struct {
+			TxnID  string `json:"txn_id"`
+			Status string `json:"status"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+
+		if payload.TxnID == "" || payload.Status == "" {
+			http.Error(w, "Missing txn_id or status", http.StatusBadRequest)
+			return
+		}
+
+		err := db.UpdateTransactionStatus(r.Context(), payload.TxnID, payload.Status)
+		if err != nil {
+			slog.Error("failed to update transaction status from callback", "txn_id", payload.TxnID, "error", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+
+		slog.Info("callback updated transaction status", "txn_id", payload.TxnID, "status", payload.Status)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"message":"status updated successfully"}`))
 	})
 
 	srv := &http.Server{

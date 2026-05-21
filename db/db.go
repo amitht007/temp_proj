@@ -2,55 +2,35 @@ package db
 
 import (
 	"context"
-	"errors"
+	"log/slog"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"webhook-dispatcher/dispatcher"
 )
 
-// InitDB initializes the database connection pool and pings the database.
-func InitDB(ctx context.Context, dbURL string) (*pgxpool.Pool, error) {
-	poolConfig, err := pgxpool.ParseConfig(dbURL)
-	if err != nil {
-		return nil, err
-	}
-
-	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := pool.Ping(ctx); err != nil {
-		return nil, err
-	}
-
-	return pool, nil
+// MerchantDetails represents the data fetched from the 'merchants' collection
+type MerchantDetails struct {
+	WalletID int
+	UserID   string
 }
 
-// GetMerchantWebhook retrieves the webhook URL and secret for a given merchant.
-func GetMerchantWebhook(ctx context.Context, pool *pgxpool.Pool, merchantID string) (webhookURL string, webhookSecret string, err error) {
-	query := `SELECT webhook_url, webhook_secret FROM merchants WHERE merchant_id = $1`
+// FetchMerchantDetails is a placeholder for hitting the MongoDB 'merchants' collection
+func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetails, error) {
+	slog.Info("DB [MOCK]: Fetching merchant details", "merchant_id", merchantID)
+	// Placeholder values
+	return MerchantDetails{
+		WalletID: 500077,
+		UserID:   "9999999925",
+	}, nil
+}
 
-	var urlPtr, secretPtr *string
-	err = pool.QueryRow(ctx, query, merchantID).Scan(&urlPtr, &secretPtr)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			// No error, just return empty strings
-			return "", "", nil
-		}
-		// Actual DB connection or query execution failure
-		return "", "", err
-	}
+// SaveTransaction is a placeholder for saving the combined data into the 'transactions' collection
+func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails) error {
+	slog.Info("DB [MOCK]: Saving transaction record", "txn_id", event.TxnID, "status", "processing")
+	return nil
+}
 
-	if urlPtr == nil {
-		// webhook_url is NULL
-		return "", "", nil
-	}
-	webhookURL = *urlPtr
-
-	if secretPtr != nil {
-		webhookSecret = *secretPtr
-	}
-
-	return webhookURL, webhookSecret, nil
+// UpdateTransactionStatus is a placeholder for updating the transaction status after webhook delivery
+func UpdateTransactionStatus(ctx context.Context, txnID string, status string) error {
+	slog.Info("DB [MOCK]: Updating transaction status", "txn_id", txnID, "new_status", status)
+	return nil
 }

@@ -7,7 +7,8 @@
                 "log_level":  "debug",
                 "log_format":  "text",
                 "database_url":  "",
-                "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
+                "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+                "internal_wallet_url":  "https://internal-wallet-service.local/credit"
             },
     "stage":  {
                   "gcp_project_id":  "isu-internal",
@@ -17,7 +18,8 @@
                   "log_level":  "info",
                   "log_format":  "json",
                   "database_url":  "",
-                  "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
+                  "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+                  "internal_wallet_url":  "https://internal-wallet-service.local/credit"
               },
     "uat":  {
                 "gcp_project_id":  "isu-internal",
@@ -27,7 +29,8 @@
                 "log_level":  "info",
                 "log_format":  "json",
                 "database_url":  "",
-                "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
+                "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+                "internal_wallet_url":  "https://internal-wallet-service.local/credit"
             },
     "dc":  {
                "gcp_project_id":  "isu-internal",
@@ -37,7 +40,8 @@
                "log_level":  "warn",
                "log_format":  "json",
                "database_url":  "",
-               "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
+               "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+               "internal_wallet_url":  "https://internal-wallet-service.local/credit"
            },
     "dr":  {
                "gcp_project_id":  "your-project-prod",
@@ -47,12 +51,17 @@
                "log_level":  "warn",
                "log_format":  "json",
                "database_url":  "",
-               "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
+               "encryption_key":  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+               "internal_wallet_url":  "https://internal-wallet-service.local/credit"
            },
     "endpoints":  {
                       "health_check":  {
-                                           "path":  "/oxymoney/webhook-dispatcher/api/HbtChk",
+                                           "path":  "/mpurse/webhook-dispatcher/api/HbtChk",
                                            "method":  "GET"
-                                       }
+                                       },
+                      "callback":  {
+                                       "path":  "/mpurse/webhook-dispatcher/api/callback",
+                                       "method":  "POST"
+                                   }
                   }
 }
