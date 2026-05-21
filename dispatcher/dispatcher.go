@@ -30,23 +30,43 @@ var httpClient = &http.Client{
 	},
 }
 
+// FlexibleString unmarshals both JSON strings and JSON numbers into a Go string.
+type FlexibleString string
+
+func (fs *FlexibleString) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || string(b) == "null" {
+		*fs = ""
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*fs = FlexibleString(s)
+		return nil
+	}
+	*fs = FlexibleString(b)
+	return nil
+}
+
 // PaymentEvent is the incoming event deserialized from a Pub/Sub message.
 type PaymentEvent struct {
-	ID                  string  `json:"id"`
-	MerchantID          string  `json:"merchant_id"`
-	ConnectorCode       string  `json:"connector_code"`
-	ReferenceNo         *string `json:"reference_no"`
-	Amount              string  `json:"amount"`
-	Currency            string  `json:"currency"`
-	Status              string  `json:"status"`
-	CreatedAt           string  `json:"created_at"`
-	UpdatedAt           string  `json:"updated_at"`
-	Message             *string `json:"message"`
-	RefID               string  `json:"ref_id"`
-	RRN                 *string `json:"rrn"`
-	UserID              *string `json:"user_id"`
-	WalletID            *string `json:"wallet_id"`
-	WalletTransactionID *string `json:"wallet_transaction_id"`
+	ID                  string         `json:"id"`
+	MerchantID          string         `json:"merchant_id"`
+	ConnectorCode       string         `json:"connector_code"`
+	ReferenceNo         *string        `json:"reference_no"`
+	Amount              FlexibleString `json:"amount"`
+	Currency            string         `json:"currency"`
+	Status              string         `json:"status"`
+	CreatedAt           string         `json:"created_at"`
+	UpdatedAt           string         `json:"updated_at"`
+	Message             *string        `json:"message"`
+	RefID               string         `json:"ref_id"`
+	RRN                 *string        `json:"rrn"`
+	UserID              FlexibleString `json:"userid"`              // Notice: new payload uses "userid"
+	WalletID            FlexibleString `json:"walletid"`            // Notice: new payload uses "walletid"
+	WalletTransactionID FlexibleString `json:"walletTransactionID"` // Notice: new payload uses "walletTransactionID"
 }
 
 // WebhookPayload is the original data structure. Now used as the inner plaintext.
@@ -99,7 +119,7 @@ func DispatchWebhook(ctx context.Context, event PaymentEvent, webhookURL string,
 		TxnID:        event.ID,
 		OrderID:      event.RefID,
 		Status:       event.Status,
-		Amount:       event.Amount,
+		Amount:       string(event.Amount),
 		Currency:     event.Currency,
 		GatewayRefNo: SafeString(event.ReferenceNo),
 		Connector:    event.ConnectorCode,
@@ -250,7 +270,7 @@ type WalletCreditResponse struct {
 func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalWalletURL string, callbackURL string) {
 	// Parse amount to float (assuming it's a string like "1.00")
 	var amt float64
-	fmt.Sscanf(event.Amount, "%f", &amt)
+	fmt.Sscanf(string(event.Amount), "%f", &amt)
 
 	reqPayload := WalletCreditRequest{
 		WalletID:          walletID,
