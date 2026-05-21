@@ -279,6 +279,10 @@ func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalW
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	// ── Log equivalent cURL command for debugging ──
+	curlCmd := fmt.Sprintf("curl -X POST '%s' -H 'Content-Type: application/json' -d '%s'", internalWalletURL, string(body))
+	slog.Info("[WALLET] Firing wallet credit cURL", "txn_id", event.ID, "curl", curlCmd)
+
 	// Execute request
 	resp, err := httpClient.Do(req)
 	if err != nil {

@@ -193,15 +193,13 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
-	amount, _ := strconv.ParseFloat(record.Amount, 64)
-
 	err := cass.session.Query(query,
 		record.TxnID,
 		record.MerchantID,
 		record.ConnectorCode,
 		record.ReferenceNo,
 		record.RefID,
-		amount,
+		record.Amount, // Passing as string directly to match varchar if applicable
 		record.Currency,
 		record.Status, 
 		record.Message,
