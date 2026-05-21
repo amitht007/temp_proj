@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"time"
@@ -232,10 +233,26 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 
 	_, err := mgo.transactions.UpdateOne(ctx, filter, update, opts)
 	if err != nil {
+		slog.Error("[DB] SaveTransaction (Mongo) failed", "txn_id", event.ID, "error", err)
 		return fmt.Errorf("db: SaveTransaction (Mongo) failed for txn_id=%s: %w", event.ID, err)
 	}
 
+	slog.Info("[DB] SaveTransaction (Mongo) succeeded", "txn_id", event.ID)
 
+	// ── Log the entire payload being inserted ──────────────────────────
+	recordJSON, _ := json.Marshal(record)
+	slog.Info("[DB] PAYLOAD TRACE - Inserting record into DBs", 
+		"txn_id", record.TxnID, 
+		"record", string(recordJSON),
+	)
+
+	// ── Insert into Cassandra ──────────────────────────────────────────
+	if err := InsertTransaction(ctx, record); err != nil {
+		slog.Error("[DB] SaveTransaction (Cassandra) failed", "txn_id", event.ID, "error", err)
+		// Non-fatal right now
+	} else {
+		slog.Info("[DB] SaveTransaction (Cassandra) succeeded", "txn_id", event.ID)
+	}
 
 	return nil
 }
