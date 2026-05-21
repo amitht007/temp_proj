@@ -258,7 +258,7 @@ func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalW
 		ApiWalletID:       0,
 		TxnID:             event.ID,
 		IsSL:              true,
-		TransactionType:   "IMPS_FUND_TRANSFER",
+		TransactionType:   "MPURSE_FUND_TRANSFER",
 		UserID:            userID,
 		ApiUserID:         "",
 		ContraWalletID:    "",

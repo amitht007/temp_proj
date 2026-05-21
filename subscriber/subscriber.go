@@ -47,7 +47,7 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 			"currency", event.Currency,
 			"status", event.Status,
 			"ref_id", event.RefID,
-			"reference_no", event.ReferenceNo,
+			"reference_no", dispatcher.SafeString(event.ReferenceNo),
 			"connector_code", event.ConnectorCode,
 		)
 
@@ -124,4 +124,3 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 
 	return err
 }
-
