@@ -6,12 +6,10 @@ import (
 	"log/slog"
 
 	"cloud.google.com/go/pubsub"
-	// "github.com/jackc/pgx/v5/pgxpool"  // ← re-enable for multi-tenant DB lookup
 
-	"webhook-dispatcher/db" // ← re-enabled for MOCK DB pipeline
+	"webhook-dispatcher/db"
 	"webhook-dispatcher/dispatcher"
 )
-
 
 // Start listens for incoming Pub/Sub messages and processes them concurrently.
 func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurrent int, internalWalletURL string, encryptionKey string, encryptPayload bool, walletCallbackURL string) error {
@@ -21,7 +19,12 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 	slog.Info("Subscriber starting", "subscription", subID, "max_concurrent", maxConcurrent)
 
 	err := sub.Receive(ctx, func(ctx context.Context, msg *pubsub.Message) {
-		slog.Debug("received pubsub message", "id", msg.ID)
+		// ── [LOG] Raw Pub/Sub message ─────────────────────────────────────
+		slog.Info("[PUBSUB] Raw message received",
+			"msg_id", msg.ID,
+			"publish_time", msg.PublishTime,
+			"raw_data", string(msg.Data),
+		)
 
 		// Expected payload format: {"message": {...}, "key": "..."}
 		var payload struct {
@@ -29,56 +32,96 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 			Key     string                  `json:"key"`
 		}
 		if err := json.Unmarshal(msg.Data, &payload); err != nil {
-			slog.Error("failed to unmarshal pubsub message", "error", err, "data", string(msg.Data))
-			msg.Nack() // Nack so it retries or goes to DLQ
+			slog.Error("[PUBSUB] Failed to unmarshal message", "error", err, "raw_data", string(msg.Data))
+			msg.Nack()
 			return
 		}
 
 		event := payload.Message
 
-		// ── 1. Basic validation ──────────────────────────────────────────
+		// ── [LOG] Parsed event ────────────────────────────────────────────
+		slog.Info("[PUBSUB] Parsed payment event",
+			"txn_id", event.ID,
+			"merchant_id", event.MerchantID,
+			"amount", event.Amount,
+			"currency", event.Currency,
+			"status", event.Status,
+			"ref_id", event.RefID,
+			"reference_no", event.ReferenceNo,
+			"connector_code", event.ConnectorCode,
+		)
+
+		// ── 1. Basic validation ───────────────────────────────────────────
 		if event.MerchantID == "" || event.ID == "" {
-			slog.Warn("invalid event format (missing merchant_id or txn_id)",
+			slog.Warn("[PUBSUB] Invalid event: missing merchant_id or txn_id",
 				"merchant_id", event.MerchantID,
 				"txn_id", event.ID,
 			)
-			msg.Ack() // Ack to drop malformed messages
+			msg.Ack()
 			return
 		}
 
-		// ── 2. [MOCK] DB Pipeline: Fetch Merchant Details ────────────────────
+		// ── 2. Fetch Merchant Details ─────────────────────────────────────
+		slog.Info("[PIPELINE] Fetching merchant details from onboarding DB", "merchant_id", event.MerchantID)
 		details, err := db.FetchMerchantDetails(ctx, event.MerchantID)
 		if err != nil {
-			slog.Error("failed to fetch merchant details", "txn_id", event.ID, "error", err)
+			slog.Error("[PIPELINE] Failed to fetch merchant details", "txn_id", event.ID, "merchant_id", event.MerchantID, "error", err)
 			msg.Nack()
 			return
 		}
+		slog.Info("[PIPELINE] Merchant details fetched",
+			"merchant_id", event.MerchantID,
+			"wallet_id", details.WalletID,
+			"user_id", details.UserID,
+			"webhook_url", details.WebhookURL,
+		)
 
-		// ── 3. DB Pipeline: Save Transaction to MongoDB (status: processing) ──
+		// ── 3. Save Transaction to MongoDB (status: processing) ───────────
+		slog.Info("[PIPELINE] Saving transaction to MongoDB", "txn_id", event.ID)
 		if err := db.SaveTransaction(ctx, event, details); err != nil {
-			slog.Error("failed to save transaction", "txn_id", event.ID, "error", err)
+			slog.Error("[PIPELINE] Failed to save transaction", "txn_id", event.ID, "error", err)
 			msg.Nack()
 			return
 		}
+		slog.Info("[PIPELINE] Transaction saved to MongoDB", "txn_id", event.ID)
 
-		// ── 4. Send request to internal wallet service ───────────────────
-		// We pass the fetched details into the Wallet Credit service
+		// ── 4. Fire Wallet Credit (async) ─────────────────────────────────
+		slog.Info("[PIPELINE] Firing wallet credit request (async)",
+			"txn_id", event.ID,
+			"wallet_id", details.WalletID,
+			"user_id", details.UserID,
+			"internal_wallet_url", internalWalletURL,
+			"callback_url", walletCallbackURL,
+		)
 		go dispatcher.FireWalletCredit(event, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL)
 
-		// ── 5. Dispatch Webhook ──────────────────────────────────────────
+		// ── 5. Dispatch Webhook ───────────────────────────────────────────
 		if details.WebhookURL == "" {
-			slog.Error("merchant webhook URL is empty, skipping dispatch", "merchant_id", event.MerchantID, "txn_id", event.ID)
-			msg.Ack() // Ack to prevent looping on misconfigured merchant
+			slog.Error("[PIPELINE] Merchant webhook URL is empty, skipping dispatch",
+				"merchant_id", event.MerchantID,
+				"txn_id", event.ID,
+			)
+			msg.Ack()
 			return
 		}
+
+		slog.Info("[PIPELINE] Dispatching webhook",
+			"txn_id", event.ID,
+			"merchant_id", event.MerchantID,
+			"webhook_url", details.WebhookURL,
+			"encrypt_payload", encryptPayload,
+		)
+
 		if err := dispatcher.DispatchWebhook(ctx, event, details.WebhookURL, encryptionKey, encryptPayload); err != nil {
+			slog.Error("[PIPELINE] Webhook dispatch failed", "txn_id", event.ID, "webhook_url", details.WebhookURL, "error", err)
 			msg.Nack()
 			return
 		}
 
-		// ── 6. Ack message on success ────────────────────────────────────
+		slog.Info("[PIPELINE] Webhook dispatched successfully, acking message", "txn_id", event.ID)
 		msg.Ack()
 	})
 
 	return err
 }
+

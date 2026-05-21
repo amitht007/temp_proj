@@ -103,6 +103,13 @@ func DispatchWebhook(ctx context.Context, event PaymentEvent, webhookURL string,
 		return fmt.Errorf("marshal webhook payload: %w", err)
 	}
 
+	slog.Info("[DISPATCH] Plaintext payload built",
+		"txn_id", event.ID,
+		"merchant_id", event.MerchantID,
+		"webhook_url", webhookURL,
+		"payload", string(plaintextBytes),
+	)
+
 	// ── 3. Conditionally encrypt the payload ────────────────────────────
 	var body []byte
 	if encryptPayload {
@@ -118,9 +125,13 @@ func DispatchWebhook(ctx context.Context, event PaymentEvent, webhookURL string,
 		if err != nil {
 			return fmt.Errorf("marshal encrypted payload: %w", err)
 		}
+		slog.Info("[DISPATCH] Payload encrypted", "txn_id", event.ID)
 	} else {
 		body = plaintextBytes
+		slog.Info("[DISPATCH] Payload not encrypted (ENCRYPT_PAYLOAD=false)", "txn_id", event.ID)
 	}
+
+	slog.Info("[DISPATCH] Final HTTP body to send", "txn_id", event.ID, "body", string(body))
 
 	// ── 4. Build the HTTP request ────────────────────────────────────────
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))

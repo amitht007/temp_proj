@@ -21,6 +21,7 @@ type Config struct {
 	CassandraSS       string
 	WalletCallbackURL string
 	MongoDBSM         string
+	OnboardingDBSM    string
 
 	WebhookMaxConcurrent int
 	LogLevel             string
@@ -45,6 +46,7 @@ type envBlock struct {
 	CassandraSS       string `json:"cassandra_ss"`
 	WalletCallbackURL string `json:"wallet_callback_url"`
 	MongoDBSM         string `json:"mongo_db_sm"`
+	OnboardingDBSM    string `json:"onboarding_db_sm"`
 
 	WebhookMaxConcurrent int    `json:"webhook_max_concurrent"`
 	LogLevel             string `json:"log_level"`
@@ -164,6 +166,7 @@ func LoadConfig() *Config {
 		CassandraSS:          block.CassandraSS,
 		WalletCallbackURL:    block.WalletCallbackURL,
 		MongoDBSM:            block.MongoDBSM,
+		OnboardingDBSM:       block.OnboardingDBSM,
 		WebhookMaxConcurrent: block.WebhookMaxConcurrent,
 		LogLevel:             block.LogLevel,
 		LogFormat:            block.LogFormat,

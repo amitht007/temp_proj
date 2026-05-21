@@ -65,11 +65,12 @@ type Client struct {
 // ── Global DB handles ─────────────────────────────────────────────────────────
 
 var (
-	mgo  *Client
+	mgo  *Client // webhook-dispatcher's own DB (transactions collection)
+	onb  *Client // onboarding DB (merchants collection — read-only)
 	cass *CassandraClient
 )
 
-// Init bootstraps the database layer:
+// Init bootstraps the webhook-dispatcher's own MongoDB connection (transactions).
 func Init(ctx context.Context, secretResourceName string, certPrefix string, database string) error {
 	secret, err := FetchMongoSecret(ctx, secretResourceName)
 	if err != nil {
@@ -82,7 +83,7 @@ func Init(ctx context.Context, secretResourceName string, certPrefix string, dat
 	}
 
 	databaseHandle := mongoClient.Database(database)
-	slog.Info("db.Init: connected", "database", database)
+	slog.Info("db.Init: MongoDB connected successfully", "database", database, "replica_set", secret.ReplSet)
 
 	mgo = &Client{
 		mongo:        mongoClient,
@@ -93,13 +94,49 @@ func Init(ctx context.Context, secretResourceName string, certPrefix string, dat
 	return nil
 }
 
-// Close disconnects the underlying MongoDB client cleanly on shutdown.
+// InitOnboarding bootstraps a read-only connection to the onboarding MongoDB
+// (used to look up merchant webhook URLs and wallet IDs from the merchants collection).
+func InitOnboarding(ctx context.Context, secretResourceName string, database string) error {
+	if secretResourceName == "" {
+		slog.Warn("db.InitOnboarding: onboarding_db_sm not set, merchant lookups will fail")
+		return nil
+	}
+
+	secret, err := FetchMongoSecret(ctx, secretResourceName)
+	if err != nil {
+		return fmt.Errorf("db.InitOnboarding: %w", err)
+	}
+
+	mongoClient, err := BuildMongoClientFromSecret(ctx, secret, "db.InitOnboarding", "onboarding")
+	if err != nil {
+		return fmt.Errorf("db.InitOnboarding: %w", err)
+	}
+
+	databaseHandle := mongoClient.Database(database)
+	slog.Info("db.InitOnboarding: MongoDB connected successfully", "database", database, "replica_set", secret.ReplSet)
+
+	onb = &Client{
+		mongo:     mongoClient,
+		database:  database,
+		merchants: databaseHandle.Collection(ColMerchants),
+	}
+	return nil
+}
+
+// Close disconnects all MongoDB clients cleanly on shutdown.
 func Close(ctx context.Context) {
 	if mgo != nil {
 		if err := mgo.mongo.Disconnect(ctx); err != nil {
 			slog.Error("db.Close: MongoDB disconnect error", "error", err)
 		} else {
-			slog.Info("db.Close: MongoDB connection closed")
+			slog.Info("db.Close: transactions MongoDB connection closed")
+		}
+	}
+	if onb != nil {
+		if err := onb.mongo.Disconnect(ctx); err != nil {
+			slog.Error("db.Close: onboarding MongoDB disconnect error", "error", err)
+		} else {
+			slog.Info("db.Close: onboarding MongoDB connection closed")
 		}
 	}
 	if cass != nil {
@@ -109,20 +146,36 @@ func Close(ctx context.Context) {
 
 // ── Business Logic ────────────────────────────────────────────────────────────
 
-// FetchMerchantDetails queries the 'merchants' collection by merchant_id
+// FetchMerchantDetails queries the onboarding 'merchants' collection by merchant_id.
+// Uses the dedicated onboarding DB connection (onb) which has read access to the merchants collection.
 func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetails, error) {
-	slog.Info("db: FetchMerchantDetails", "merchant_id", merchantID)
+	slog.Info("[DB] FetchMerchantDetails called", "merchant_id", merchantID)
+
+	if onb == nil {
+		slog.Error("[DB] onboarding DB client is nil — was InitOnboarding called?", "merchant_id", merchantID)
+		return MerchantDetails{}, fmt.Errorf("onboarding DB not initialized")
+	}
 
 	filter := bson.M{"_id": merchantID}
+	slog.Info("[DB] Executing FindOne on merchants", "merchant_id", merchantID, "filter", filter)
 
 	var details MerchantDetails
-	err := mgo.merchants.FindOne(ctx, filter).Decode(&details)
+	err := onb.merchants.FindOne(ctx, filter).Decode(&details)
 	if err == mongo.ErrNoDocuments {
+		slog.Warn("[DB] Merchant not found in onboarding collection", "merchant_id", merchantID)
 		return MerchantDetails{}, fmt.Errorf("merchant not found: %s", merchantID)
 	}
 	if err != nil {
+		slog.Error("[DB] FetchMerchantDetails query failed", "merchant_id", merchantID, "error", err)
 		return MerchantDetails{}, fmt.Errorf("db: FetchMerchantDetails query failed for %s: %w", merchantID, err)
 	}
+
+	slog.Info("[DB] FetchMerchantDetails success",
+		"merchant_id", merchantID,
+		"wallet_id", details.WalletID,
+		"user_id", details.UserID,
+		"webhook_url", details.WebhookURL,
+	)
 
 	return details, nil
 }

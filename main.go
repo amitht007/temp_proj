@@ -63,12 +63,23 @@ func main() {
 	if cfg.MongoDBSM != "" {
 		err := db.Init(ctx, cfg.MongoDBSM, "webhook-dispatcher", "mpurse_db")
 		if err != nil {
-			slog.Error("Failed to initialize MongoDB", "error", err)
+			slog.Error("Failed to initialize MongoDB (transactions)", "error", err)
 			os.Exit(1)
 		}
-		slog.Info("MongoDB initialized successfully")
+		slog.Info("MongoDB (transactions) initialized successfully")
 	} else {
-		slog.Warn("MongoDB secret not provided, skipping initialization (this will cause panics if the subscriber needs DB access)")
+		slog.Warn("mongo_db_sm not set — transaction writes will fail")
+	}
+
+	if cfg.OnboardingDBSM != "" {
+		err := db.InitOnboarding(ctx, cfg.OnboardingDBSM, "mpurse_db")
+		if err != nil {
+			slog.Error("Failed to initialize onboarding MongoDB (merchants)", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("MongoDB (onboarding/merchants) initialized successfully")
+	} else {
+		slog.Warn("onboarding_db_sm not set — merchant lookups will fail")
 	}
 
 	if cfg.CassandraSS != "" {
