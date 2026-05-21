@@ -247,7 +247,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config) {
 			return
 		}
 
-		err := db.UpdateWalletCallback(r.Context(), payload)
+		err = db.UpdateWalletCallback(r.Context(), payload)
 		if err != nil {
 			slog.Error("failed to process wallet callback", "txn_id", payload.TxnID, "error", err)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
