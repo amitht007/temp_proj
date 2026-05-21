@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -25,9 +26,13 @@ const (
 // MerchantDetails holds the fields we pull from the onboarding 'merchants'
 // collection. All fields needed for wallet credit + webhook dispatch live here.
 type MerchantDetails struct {
-	WalletID   int    `bson:"walletid"`
-	UserID     string `bson:"userid"`
-	WebhookURL string `bson:"webhook_url"`
+	WalletIDRaw interface{} `bson:"walletId"`
+	UserIDRaw   interface{} `bson:"user_id"`
+	WebhookURL  string      `bson:"webhook_url"`
+
+	// These will be populated after decoding
+	WalletID int    `bson:"-"`
+	UserID   string `bson:"-"`
 }
 
 // TransactionRecord is what we insert into the 'transactions' collection
@@ -187,6 +192,25 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 	if err != nil {
 		slog.Error("[DB] FetchMerchantDetails query failed", "merchant_id", merchantID, "error", err)
 		return MerchantDetails{}, fmt.Errorf("db: FetchMerchantDetails query failed for %s: %w", merchantID, err)
+	}
+
+	// ── Parse WalletID into int ──
+	switch v := details.WalletIDRaw.(type) {
+	case string:
+		details.WalletID, _ = strconv.Atoi(v)
+	case int:
+		details.WalletID = v
+	case int32:
+		details.WalletID = int(v)
+	case int64:
+		details.WalletID = int(v)
+	case float64:
+		details.WalletID = int(v)
+	}
+
+	// ── Parse UserID into string ──
+	if details.UserIDRaw != nil {
+		details.UserID = fmt.Sprintf("%v", details.UserIDRaw)
 	}
 
 	slog.Info("[DB] FetchMerchantDetails success",
