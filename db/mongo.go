@@ -6,19 +6,17 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-// BuildMongoClientFromSecret is the Go equivalent of build_mongo_client_from_secret
-// in the Rust om-client-secrets service. It takes a MongoSecret (fetched from GCP
-// Secret Manager), writes the mTLS cert/CA to disk, builds the replica-set URI,
-// and returns a connected *mongo.Client.
+// BuildMongoClientFromSecret builds a MongoDB replica-set client with mTLS.
+// Unlike the Rust equivalent (which must write cert files to disk because the
+// Rust driver only accepts file paths), Go's MongoDB driver accepts a *tls.Config
+// directly — so we build everything in-memory with zero filesystem access.
 //
-// Secret schema expected (matches Rust reference):
+// Secret schema expected:
 //
 //	{
 //	  "host1":   "node1.mongo.internal:27017",
@@ -29,7 +27,7 @@ import (
 //	  "ca":      "<PEM content of CA cert>"
 //	}
 func BuildMongoClientFromSecret(ctx context.Context, secret MongoSecret, label string, certPrefix string) (*mongo.Client, error) {
-	// ── 1. Validate required fields ──────────────────────────────────────
+	// ── 1. Validate required fields ───────────────────────────────────────
 	if secret.Host1 == "" || secret.Host2 == "" || secret.Host3 == "" {
 		return nil, fmt.Errorf("[%s] host1/host2/host3 are required in the secret", label)
 	}
@@ -40,45 +38,23 @@ func BuildMongoClientFromSecret(ctx context.Context, secret MongoSecret, label s
 		return nil, fmt.Errorf("[%s] pem and ca are required in the secret", label)
 	}
 
-	// ── 2. Write TLS cert files to disk ──────────────────────────────────
-	certDir := filepath.Join("/app/certs", certPrefix)
-	pemPath := filepath.Join(certDir, "client.pem")
-	caPath := filepath.Join(certDir, "ca.pem")
-
-	if err := os.MkdirAll(certDir, 0700); err != nil {
-		return nil, fmt.Errorf("[%s] failed to create cert directory %q: %w", label, certDir, err)
-	}
-	if err := os.WriteFile(pemPath, []byte(secret.PEM), 0600); err != nil {
-		return nil, fmt.Errorf("[%s] failed to write client PEM to %q: %w", label, pemPath, err)
-	}
-	if err := os.WriteFile(caPath, []byte(secret.CA), 0600); err != nil {
-		return nil, fmt.Errorf("[%s] failed to write CA PEM to %q: %w", label, caPath, err)
-	}
-
-	slog.Info(fmt.Sprintf("[%s] TLS certs written", label), "pem", pemPath, "ca", caPath)
-
-	// ── 3. Build MongoDB replica-set URI ──────────────────────────────────
-	// Matches the Rust URI format:
-	//   mongodb://h1,h2,h3/?replicaSet=rs0&tls=true&authMechanism=MONGODB-X509&authSource=$external
+	// ── 2. Build MongoDB replica-set URI ──────────────────────────────────
 	uri := fmt.Sprintf(
 		"mongodb://%s,%s,%s/?replicaSet=%s&tls=true&authMechanism=MONGODB-X509&authSource=%%24external",
 		secret.Host1, secret.Host2, secret.Host3, secret.ReplSet,
 	)
 
-	// ── 4. Configure mTLS client options ─────────────────────────────────
-	caCert, err := os.ReadFile(caPath)
-	if err != nil {
-		return nil, fmt.Errorf("[%s] failed to read CA file: %w", label, err)
-	}
+	// ── 3. Build mTLS config entirely in-memory ───────────────────────────
+	// No file I/O needed — Go's driver takes *tls.Config directly.
 	caCertPool := x509.NewCertPool()
-	if !caCertPool.AppendCertsFromPEM(caCert) {
+	if !caCertPool.AppendCertsFromPEM([]byte(secret.CA)) {
 		return nil, fmt.Errorf("[%s] failed to append CA cert to pool", label)
 	}
 
-	// The PEM file contains both the certificate and the private key
-	clientCert, err := tls.LoadX509KeyPair(pemPath, pemPath)
+	// PEM file contains both the client certificate and private key concatenated
+	clientCert, err := tls.X509KeyPair([]byte(secret.PEM), []byte(secret.PEM))
 	if err != nil {
-		return nil, fmt.Errorf("[%s] failed to load client X509 key pair: %w", label, err)
+		return nil, fmt.Errorf("[%s] failed to parse client X509 key pair: %w", label, err)
 	}
 
 	tlsCfg := &tls.Config{
@@ -90,7 +66,7 @@ func BuildMongoClientFromSecret(ctx context.Context, secret MongoSecret, label s
 		ApplyURI(uri).
 		SetTLSConfig(tlsCfg)
 
-	// ── 5. Connect ────────────────────────────────────────────────────────
+	// ── 4. Connect ────────────────────────────────────────────────────────
 	slog.Info(fmt.Sprintf("[%s] Connecting to MongoDB replica set", label), "repl_set", secret.ReplSet)
 
 	client, err := mongo.Connect(ctx, clientOpts)
@@ -107,3 +83,4 @@ func BuildMongoClientFromSecret(ctx context.Context, secret MongoSecret, label s
 	slog.Info(fmt.Sprintf("[%s] MongoDB connection established", label), "repl_set", secret.ReplSet)
 	return client, nil
 }
+
