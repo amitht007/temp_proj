@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"webhook-dispatcher/utils"
@@ -38,15 +40,25 @@ func (fs *FlexibleString) UnmarshalJSON(b []byte) error {
 		*fs = ""
 		return nil
 	}
+	
+	var rawStr string
 	if b[0] == '"' {
-		var s string
-		if err := json.Unmarshal(b, &s); err != nil {
+		if err := json.Unmarshal(b, &rawStr); err != nil {
 			return err
 		}
-		*fs = FlexibleString(s)
-		return nil
+	} else {
+		rawStr = string(b)
 	}
-	*fs = FlexibleString(b)
+
+	// ── Strip scientific notation if present ──
+	if strings.Contains(rawStr, "e") || strings.Contains(rawStr, "E") {
+		if fv, err := strconv.ParseFloat(rawStr, 64); err == nil {
+			*fs = FlexibleString(fmt.Sprintf("%.0f", fv))
+			return nil
+		}
+	}
+
+	*fs = FlexibleString(rawStr)
 	return nil
 }
 
