@@ -110,7 +110,7 @@ func main() {
 			delay = baseDelay
 
 			// Start blocks until ctx is cancelled or an error occurs
-			err = subscriber.Start(ctx, pubsubClient, cfg.PubSubSubscriptionID, cfg.WebhookMaxConcurrent, cfg.WebhookURL, cfg.InternalWalletURL, cfg.EncryptionKey, cfg.EncryptPayload, cfg.WalletCallbackURL)
+			err = subscriber.Start(ctx, pubsubClient, cfg.PubSubSubscriptionID, cfg.WebhookMaxConcurrent, cfg.InternalWalletURL, cfg.EncryptionKey, cfg.EncryptPayload, cfg.WalletCallbackURL)
 
 			// Close client as we're done with this instance
 			pubsubClient.Close()

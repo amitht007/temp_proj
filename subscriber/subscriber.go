@@ -14,7 +14,7 @@ import (
 
 
 // Start listens for incoming Pub/Sub messages and processes them concurrently.
-func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurrent int, webhookURL string, internalWalletURL string, encryptionKey string, encryptPayload bool, walletCallbackURL string) error {
+func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurrent int, internalWalletURL string, encryptionKey string, encryptPayload bool, walletCallbackURL string) error {
 	sub := client.Subscription(subID)
 	sub.ReceiveSettings.MaxOutstandingMessages = maxConcurrent
 
@@ -66,7 +66,12 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 		go dispatcher.FireWalletCredit(event, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL)
 
 		// ── 5. Dispatch Webhook ──────────────────────────────────────────
-		if err := dispatcher.DispatchWebhook(ctx, event, webhookURL, encryptionKey, encryptPayload); err != nil {
+		if details.WebhookURL == "" {
+			slog.Error("merchant webhook URL is empty, skipping dispatch", "merchant_id", event.MerchantID, "txn_id", event.ID)
+			msg.Ack() // Ack to prevent looping on misconfigured merchant
+			return
+		}
+		if err := dispatcher.DispatchWebhook(ctx, event, details.WebhookURL, encryptionKey, encryptPayload); err != nil {
 			msg.Nack()
 			return
 		}

@@ -15,9 +15,6 @@ type Config struct {
 	GCPProjectID         string
 	PubSubSubscriptionID string
 
-	// Single-tenant mode: webhook target is globally configured here.
-	// Re-enable DatabaseURL + per-merchant DB lookup when switching to multi-tenant.
-	WebhookURL        string
 	InternalWalletURL string
 	EncryptionKey     string
 	EncryptPayload    bool
@@ -44,8 +41,6 @@ type envBlock struct {
 	GCPProjectID         string `json:"gcp_project_id"`
 	PubSubSubscriptionID string `json:"pubsub_subscription_id"`
 
-	// Single-tenant webhook target — globally shared per environment.
-	WebhookURL        string `json:"webhook_url"`
 	InternalWalletURL string `json:"internal_wallet_url"`
 	EncryptionKey     string `json:"encryption_key"`
 	CassandraSS       string `json:"cassandra_ss"`
@@ -138,9 +133,7 @@ func LoadConfig() *Config {
 	if block.PubSubSubscriptionID == "" {
 		panic(fmt.Sprintf("[%s] pubsub_subscription_id is required in config.json", appEnv))
 	}
-	if block.WebhookURL == "" {
-		panic(fmt.Sprintf("[%s] webhook_url is required in config.json", appEnv))
-	}
+
 
 	// database_url validation is intentionally skipped — single-tenant mode
 	// does not use DB lookup. Re-enable when switching to multi-tenant:
@@ -168,7 +161,6 @@ func LoadConfig() *Config {
 		AppEnv:               appEnv,
 		GCPProjectID:         block.GCPProjectID,
 		PubSubSubscriptionID: block.PubSubSubscriptionID,
-		WebhookURL:           block.WebhookURL,
 		InternalWalletURL:    block.InternalWalletURL,
 		EncryptionKey:        block.EncryptionKey,
 		EncryptPayload:       encryptPayload,
