@@ -20,8 +20,7 @@ type Config struct {
 	EncryptPayload    bool
 	CassandraSS       string
 	WalletCallbackURL string
-
-	// DatabaseURL string  // ← re-enable for multi-tenant DB lookup
+	MongoDBSM         string
 
 	WebhookMaxConcurrent int
 	LogLevel             string
@@ -45,9 +44,7 @@ type envBlock struct {
 	EncryptionKey     string `json:"encryption_key"`
 	CassandraSS       string `json:"cassandra_ss"`
 	WalletCallbackURL string `json:"wallet_callback_url"`
-
-	// DatabaseURL is retained in config.json for future multi-tenant use.
-	DatabaseURL string `json:"database_url"` // ← currently unused
+	MongoDBSM         string `json:"mongo_db_sm"`
 
 	WebhookMaxConcurrent int    `json:"webhook_max_concurrent"`
 	LogLevel             string `json:"log_level"`
@@ -166,7 +163,7 @@ func LoadConfig() *Config {
 		EncryptPayload:       encryptPayload,
 		CassandraSS:          block.CassandraSS,
 		WalletCallbackURL:    block.WalletCallbackURL,
-		// DatabaseURL: block.DatabaseURL,  // ← re-enable for multi-tenant
+		MongoDBSM:            block.MongoDBSM,
 		WebhookMaxConcurrent: block.WebhookMaxConcurrent,
 		LogLevel:             block.LogLevel,
 		LogFormat:            block.LogFormat,

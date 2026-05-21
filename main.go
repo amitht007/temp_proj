@@ -59,14 +59,17 @@ func main() {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 
-	// ── 4. [MULTI-TENANT] Initialize Database Connection Pool ───────────
-	// Uncomment when switching to per-merchant DB lookup.
-	// err := db.Init(ctx, cfg.DatabaseURL, "mpurse", "mpurse_db")
-	// if err != nil {
-	// 	slog.Error("Failed to initialize MongoDB", "error", err)
-	// 	os.Exit(1)
-	// }
-	// slog.Info("MongoDB initialized successfully")
+	// ── 4. Initialize Database Connection ───────────────────────────────
+	if cfg.MongoDBSM != "" {
+		err := db.Init(ctx, cfg.MongoDBSM, "webhook-dispatcher", "mpurse_db")
+		if err != nil {
+			slog.Error("Failed to initialize MongoDB", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("MongoDB initialized successfully")
+	} else {
+		slog.Warn("MongoDB secret not provided, skipping initialization (this will cause panics if the subscriber needs DB access)")
+	}
 
 	if cfg.CassandraSS != "" {
 		if err := db.InitCassandra(ctx, cfg.CassandraSS); err != nil {

@@ -143,9 +143,22 @@ func InitCassandra(ctx context.Context, secretResourceName string) error {
 		}
 	}
 
-	session, err := cluster.CreateSession()
+	var session *gocql.Session
+	maxRetries := 5
+	retryDelay := 2 * time.Second
+
+	for i := 0; i < maxRetries; i++ {
+		session, err = cluster.CreateSession()
+		if err == nil {
+			break
+		}
+		slog.Warn(fmt.Sprintf("[CASSANDRA] Failed to connect, retrying in %s (attempt %d/%d)", retryDelay, i+1, maxRetries), "error", err)
+		time.Sleep(retryDelay)
+		retryDelay *= 2 // Exponential backoff
+	}
+
 	if err != nil {
-		return fmt.Errorf("[CASSANDRA] failed to connect: %w", err)
+		return fmt.Errorf("[CASSANDRA] failed to connect after %d attempts: %w", maxRetries, err)
 	}
 
 	slog.Info("[CASSANDRA] Connected successfully", "keyspace", secret.Keyspace, "hosts", hosts)
