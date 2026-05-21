@@ -209,7 +209,7 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 		record.UpdatedAt,
 		"", // RRN not saved in mongo record yet?
 		record.UserID,
-		record.WalletID,
+		fmt.Sprintf("%d", record.WalletID),
 		record.WalletTransactionID,
 		"", // param1
 		"", // param2
