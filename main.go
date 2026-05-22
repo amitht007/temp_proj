@@ -18,9 +18,7 @@ import (
 
 	"webhook-dispatcher/config"
 	"webhook-dispatcher/db"
-	"webhook-dispatcher/dispatcher"
 	"webhook-dispatcher/publisher"
-	// "github.com/jackc/pgx/v5/pgxpool" // ← re-enable for multi-tenant DB lookup
 	"webhook-dispatcher/subscriber"
 )
 
@@ -109,64 +107,22 @@ func main() {
 		startHeartbeatServer(ctx, cfg, pub)
 	}()
 
-	// ── 6. Start the subscriber with exponential backoff ────────────────
+	// ── 6. Start the Wallet Subscriber ───────────────────────────────────────
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		startSubscriberWithBackoff(ctx, cfg, "wallet", func(c *pubsub.Client) error {
+			return subscriber.StartWalletSub(ctx, c, cfg.PubSubWalletSubID, cfg.WebhookMaxConcurrent, cfg.InternalWalletURL, cfg.WalletCallbackURL)
+		})
+	}()
 
-		baseDelay := 2 * time.Second
-		maxDelay := 60 * time.Second
-		delay := baseDelay
-
-		for {
-			if ctx.Err() != nil {
-				return
-			}
-
-			// Initialize Pub/Sub Client
-			pubsubClient, err := pubsub.NewClient(ctx, cfg.GCPProjectID)
-			if err != nil {
-				slog.Error("Failed to initialize GCP Pub/Sub client", "error", err)
-				goto Backoff
-			}
-			slog.Info("GCP Pub/Sub client initialized successfully", "project_id", cfg.GCPProjectID)
-
-			// Reset delay on successful client init + subscribe start
-			delay = baseDelay
-
-			// Start blocks until ctx is cancelled or an error occurs
-			err = subscriber.Start(ctx, pubsubClient, cfg.PubSubSubscriptionID, cfg.WebhookMaxConcurrent, cfg.InternalWalletURL, cfg.EncryptionKey, cfg.EncryptPayload, cfg.WalletCallbackURL)
-
-			// Close client as we're done with this instance
-			pubsubClient.Close()
-
-			if ctx.Err() != nil {
-				return // Graceful shutdown triggered
-			}
-
-			if err != nil {
-				slog.Error("Subscriber terminated unexpectedly", "error", err)
-			} else {
-				slog.Warn("Subscriber stopped without error")
-			}
-
-		Backoff:
-			// Add 0-20% jitter
-			jitter := time.Duration(rand.Int63n(int64(delay/5) + 1))
-			sleepFor := delay + jitter
-
-			slog.Info("Retrying connection", "retry_in", sleepFor)
-
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(sleepFor):
-				delay *= 2
-				if delay > maxDelay {
-					delay = maxDelay
-				}
-			}
-		}
+	// ── 7. Start the Merchant Subscriber ─────────────────────────────────────
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		startSubscriberWithBackoff(ctx, cfg, "merchant", func(c *pubsub.Client) error {
+			return subscriber.StartMerchantSub(ctx, c, cfg.PubSubMerchantSubID, cfg.WebhookMaxConcurrent, cfg.EncryptionKey, cfg.EncryptPayload)
+		})
 	}()
 
 	slog.Info("Service is up and running. Awaiting messages...")
@@ -187,6 +143,58 @@ func main() {
 	// dbPool.Close()
 
 	slog.Info("Graceful shutdown complete")
+}
+
+// startSubscriberWithBackoff is a generic wrapper to run subscribers with reconnect logic
+func startSubscriberWithBackoff(ctx context.Context, cfg *config.Config, name string, startFn func(*pubsub.Client) error) {
+	baseDelay := 2 * time.Second
+	maxDelay := 60 * time.Second
+	delay := baseDelay
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+
+		pubsubClient, err := pubsub.NewClient(ctx, cfg.GCPProjectID)
+		if err != nil {
+			slog.Error("Failed to initialize GCP Pub/Sub client", "subscriber", name, "error", err)
+			goto Backoff
+		}
+		slog.Info("GCP Pub/Sub client initialized successfully", "subscriber", name)
+
+		delay = baseDelay
+
+		err = startFn(pubsubClient)
+
+		pubsubClient.Close()
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		if err != nil {
+			slog.Error("Subscriber terminated unexpectedly", "subscriber", name, "error", err)
+		} else {
+			slog.Warn("Subscriber stopped without error", "subscriber", name)
+		}
+
+	Backoff:
+		jitter := time.Duration(rand.Int63n(int64(delay/5) + 1))
+		sleepFor := delay + jitter
+
+		slog.Info("Retrying connection", "subscriber", name, "retry_in", sleepFor)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(sleepFor):
+			delay *= 2
+			if delay > maxDelay {
+				delay = maxDelay
+			}
+		}
+	}
 }
 
 // startHeartbeatServer runs a minimal HTTP server for liveness probe + callback endpoint.
@@ -227,7 +235,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 
 	mux.HandleFunc(cbPath, func(w http.ResponseWriter, r *http.Request) {
 		slog.Info("[CALLBACK API] Received incoming request", "method", r.Method, "url", r.URL.String())
-		
+
 		if r.Method != cbMethod {
 			slog.Warn("[CALLBACK API] Rejected due to invalid method", "expected", cbMethod, "got", r.Method)
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -289,42 +297,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 			UpdatedAt:           record.UpdatedAt,
 		})
 
-		// ── STEP 5: Fire Merchant Webhook ────────────────────────────────
-		if payload.WalletStatus == "SUCCESS" || payload.WalletStatus == "COMPLETED" {
-			if record.WebhookURL == "" {
-				slog.Warn("[STEP 5] Merchant webhook URL is empty, skipping dispatch",
-					"step", 5,
-					"merchant_id", record.MerchantID,
-					"txn_id", record.TxnID,
-				)
-				db.MarkMerchantNotifiedSkipped(r.Context(), record.TxnID, "skipped_no_url")
-			} else {
-				evtName := "payment.success"
-				webhookPayload := dispatcher.WebhookPayload{
-					Event:        evtName,
-					TxnID:        record.TxnID,
-					OrderID:      record.RefID,
-					Status:       record.PaymentHubStatus,
-					Amount:       record.Amount,
-					Currency:     record.Currency,
-					GatewayRefNo: record.ReferenceNo,
-					Connector:    record.ConnectorCode,
-					Timestamp:    record.CreatedAt.Format(time.RFC3339),
-				}
-
-				dispatchErr := dispatcher.DispatchWebhook(r.Context(), webhookPayload, record.WebhookURL, record.MerchantID, cfg.EncryptionKey, cfg.EncryptPayload)
-				if dispatchErr != nil {
-					slog.Error("[STEP 5] Webhook dispatch failed", "step", 5, "txn_id", record.TxnID, "error", dispatchErr)
-					// We return an error so the wallet retries the callback
-					http.Error(w, "Webhook Delivery Failed", http.StatusInternalServerError)
-					return
-				}
-				
-				// Success
-				db.MarkMerchantNotified(r.Context(), record.TxnID)
-			}
-		}
-
+		// ── Final Step: Return success to Wallet ──
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"message":"callback processed successfully"}`))

@@ -12,8 +12,9 @@ import (
 // Config holds the fully-resolved runtime configuration for this service.
 type Config struct {
 	AppEnv               string
-	GCPProjectID         string
-	PubSubSubscriptionID string
+	GCPProjectID           string
+	PubSubMerchantSubID    string
+	PubSubWalletSubID      string
 
 	InternalWalletURL string
 	EncryptionKey     string
@@ -39,8 +40,9 @@ type Endpoint struct {
 
 // envBlock mirrors one environment entry inside config.json.
 type envBlock struct {
-	GCPProjectID         string `json:"gcp_project_id"`
-	PubSubSubscriptionID string `json:"pubsub_subscription_id"`
+	GCPProjectID           string `json:"gcp_project_id"`
+	PubSubMerchantSubID    string `json:"pubsub_merchant_sub_id"`
+	PubSubWalletSubID      string `json:"pubsub_wallet_sub_id"`
 
 	InternalWalletURL string `json:"internal_wallet_url"`
 	EncryptionKey     string `json:"encryption_key"`
@@ -131,8 +133,11 @@ func LoadConfig() *Config {
 	if block.GCPProjectID == "" {
 		panic(fmt.Sprintf("[%s] gcp_project_id is required in config.json", appEnv))
 	}
-	if block.PubSubSubscriptionID == "" {
-		panic(fmt.Sprintf("[%s] pubsub_subscription_id is required in config.json", appEnv))
+	if block.PubSubMerchantSubID == "" {
+		panic(fmt.Sprintf("[%s] pubsub_merchant_sub_id is required in config.json", appEnv))
+	}
+	if block.PubSubWalletSubID == "" {
+		panic(fmt.Sprintf("[%s] pubsub_wallet_sub_id is required in config.json", appEnv))
 	}
 
 
@@ -161,7 +166,8 @@ func LoadConfig() *Config {
 	return &Config{
 		AppEnv:                 appEnv,
 		GCPProjectID:           block.GCPProjectID,
-		PubSubSubscriptionID:   block.PubSubSubscriptionID,
+		PubSubMerchantSubID:    block.PubSubMerchantSubID,
+		PubSubWalletSubID:      block.PubSubWalletSubID,
 		PubSubPublisherTopicID: block.PubSubPublisherTopicID,
 		InternalWalletURL:      block.InternalWalletURL,
 		EncryptionKey:          block.EncryptionKey,

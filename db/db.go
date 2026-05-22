@@ -368,7 +368,7 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 		callbackStatus = "200"
 	}
 
-	// 1. Update MongoDB with callback result
+	// 1. Update MongoDB with callback result and fetch the merged record atomically
 	filter := bson.M{"txn_id": cb.TxnID}
 	update := bson.M{
 		"$set": bson.M{
@@ -378,14 +378,16 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 			"updated_at":            now,
 		},
 	}
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
 
-	res, err := mgo.transactions.UpdateOne(ctx, filter, update)
+	var record TransactionRecord
+	err := mgo.transactions.FindOneAndUpdate(ctx, filter, update, opts).Decode(&record)
 	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			slog.Warn("[STEP 4.1] txn_id not found in MongoDB", "step", "4.1", "txn_id", cb.TxnID)
+			return nil, nil
+		}
 		return nil, fmt.Errorf("db: UpdateWalletCallback (Mongo) failed for txn_id=%s: %w", cb.TxnID, err)
-	}
-	if res.MatchedCount == 0 {
-		slog.Warn("[STEP 4.1] txn_id not found in MongoDB", "step", "4.1", "txn_id", cb.TxnID)
-		return nil, nil
 	}
 
 	slog.Info("[STEP 4.1] MongoDB updated with callback result",
@@ -394,13 +396,6 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 		"callback_status", callbackStatus,
 		"wallet_txn_id", walletTxnIDStr,
 	)
-
-	// 2. Fetch the full updated record (for Cassandra write + webhook firing)
-	var record TransactionRecord
-	if err := mgo.transactions.FindOne(ctx, filter).Decode(&record); err != nil {
-		slog.Error("[STEP 4.1] Could not fetch record after update", "step", "4.1", "txn_id", cb.TxnID, "error", err)
-		return nil, fmt.Errorf("db: UpdateWalletCallback fetch failed for txn_id=%s: %w", cb.TxnID, err)
-	}
 
 	// 3. ALWAYS insert into Cassandra (regardless of wallet status)
 	slog.Info("[STEP 4.1] Inserting into Cassandra (always, regardless of wallet status)",
@@ -418,7 +413,8 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 }
 
 // MarkMerchantNotified sets merchant_notified=true after successful webhook delivery.
-func MarkMerchantNotified(ctx context.Context, txnID string) error {
+// Returns the fully updated TransactionRecord for state reconciliation.
+func MarkMerchantNotified(ctx context.Context, txnID string) (*TransactionRecord, error) {
 	filter := bson.M{"txn_id": txnID}
 	update := bson.M{
 		"$set": bson.M{
@@ -426,12 +422,15 @@ func MarkMerchantNotified(ctx context.Context, txnID string) error {
 			"updated_at":        time.Now().UTC(),
 		},
 	}
-	_, err := mgo.transactions.UpdateOne(ctx, filter, update)
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+
+	var record TransactionRecord
+	err := mgo.transactions.FindOneAndUpdate(ctx, filter, update, opts).Decode(&record)
 	if err != nil {
-		return fmt.Errorf("db: MarkMerchantNotified failed for txn_id=%s: %w", txnID, err)
+		return nil, fmt.Errorf("db: MarkMerchantNotified failed for txn_id=%s: %w", txnID, err)
 	}
 	slog.Info("[STEP 5] merchant_notified marked true", "step", 5, "txn_id", txnID)
-	return nil
+	return &record, nil
 }
 
 // MarkMerchantNotifiedSkipped sets merchant_notified="skipped_no_url" when no webhook URL is configured.
