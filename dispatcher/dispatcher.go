@@ -108,7 +108,7 @@ type EncryptedPayload struct {
 }
 
 // DispatchWebhook maps event → WebhookPayload, conditionally encrypts it, and POSTs it.
-func DispatchWebhook(ctx context.Context, event PaymentEvent, webhookURL string, encryptionKey string, encryptPayload bool) error {
+func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webhookURL string, merchantID string, encryptionKey string, encryptPayload bool) error {
 	start := time.Now()
 
 	// ── 1. Parse domain & URI ──
@@ -120,32 +120,16 @@ func DispatchWebhook(ctx context.Context, event PaymentEvent, webhookURL string,
 	uri := u.Path
 	_ = uri // unused
 
-	// ── 2. Map incoming event → outgoing plaintext payload ────────────────
-	evtName := "payment.failed"
-	if event.Status == "success" {
-		evtName = "payment.success"
-	}
-
-	plaintextPayload := WebhookPayload{
-		Event:        evtName,
-		TxnID:        event.ID,
-		OrderID:      event.RefID,
-		Status:       event.Status,
-		Amount:       string(event.Amount),
-		Currency:     event.Currency,
-		GatewayRefNo: SafeString(event.ReferenceNo),
-		Connector:    event.ConnectorCode,
-		Timestamp:    event.CreatedAt,
-	}
-
+	// ── 2. Marshal payload ────────────────────────────────────────────────
 	plaintextBytes, err := json.Marshal(plaintextPayload)
 	if err != nil {
 		return fmt.Errorf("marshal webhook payload: %w", err)
 	}
 
-	slog.Info("[DISPATCH] Plaintext payload built",
-		"txn_id", event.ID,
-		"merchant_id", event.MerchantID,
+	slog.Info("[STEP 5] Plaintext payload built",
+		"step", 5,
+		"txn_id", plaintextPayload.TxnID,
+		"merchant_id", merchantID,
 		"webhook_url", webhookURL,
 		"payload", string(plaintextBytes),
 	)
@@ -165,13 +149,13 @@ func DispatchWebhook(ctx context.Context, event PaymentEvent, webhookURL string,
 		if err != nil {
 			return fmt.Errorf("marshal encrypted payload: %w", err)
 		}
-		slog.Info("[DISPATCH] Payload encrypted", "txn_id", event.ID)
+		slog.Info("[STEP 5] Payload encrypted", "step", 5, "txn_id", plaintextPayload.TxnID)
 	} else {
 		body = plaintextBytes
-		slog.Info("[DISPATCH] Payload not encrypted (ENCRYPT_PAYLOAD=false)", "txn_id", event.ID)
+		slog.Info("[STEP 5] Payload not encrypted (ENCRYPT_PAYLOAD=false)", "step", 5, "txn_id", plaintextPayload.TxnID)
 	}
 
-	slog.Info("[DISPATCH] Final HTTP body to send", "txn_id", event.ID, "body", string(body))
+	slog.Info("[STEP 5] Final HTTP body to send", "step", 5, "txn_id", plaintextPayload.TxnID, "body", string(body))
 
 	// ── 4. Build the HTTP request ────────────────────────────────────────
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
@@ -183,17 +167,17 @@ func DispatchWebhook(ctx context.Context, event PaymentEvent, webhookURL string,
 	req.Header.Set("Accept", "application/json")
 
 	// Set business logic identifiers
-	req.Header.Set("transactionid", event.ID)
-	req.Header.Set("orderId", event.RefID)
-	req.Header.Set("merchantId", event.MerchantID)
-	req.Header.Set("authcTxnId", event.ID)
+	req.Header.Set("transactionid", plaintextPayload.TxnID)
+	req.Header.Set("orderId", plaintextPayload.OrderID)
+	req.Header.Set("merchantId", merchantID)
+	req.Header.Set("authcTxnId", plaintextPayload.TxnID)
 
 	// ── 5. Execute the request ───────────────────────────────────────────
 	
 	// Log the cURL format for debugging our dispatch to the merchant
 	curlCmd := fmt.Sprintf("curl -X POST '%s' -H 'Content-Type: application/json' -H 'Accept: application/json' -H 'transactionid: %s' -H 'orderId: %s' -H 'merchantId: %s' -H 'authcTxnId: %s' -d '%s'",
-		webhookURL, event.ID, event.RefID, event.MerchantID, event.ID, string(body))
-	slog.Info("[DISPATCH] Firing webhook to merchant cURL", "txn_id", event.ID, "curl", curlCmd)
+		webhookURL, plaintextPayload.TxnID, plaintextPayload.OrderID, merchantID, plaintextPayload.TxnID, string(body))
+	slog.Info("[STEP 5] Firing webhook to merchant cURL", "step", 5, "txn_id", plaintextPayload.TxnID, "curl", curlCmd)
 	
 	resp, err := httpClient.Do(req)
 	durationMS := time.Since(start).Milliseconds()

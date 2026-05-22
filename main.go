@@ -247,11 +247,56 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config) {
 			return
 		}
 
-		err = db.UpdateWalletCallback(r.Context(), payload)
+		record, err := db.UpdateWalletCallback(r.Context(), payload)
 		if err != nil {
-			slog.Error("failed to process wallet callback", "txn_id", payload.TxnID, "error", err)
+			slog.Error("[STEP 4.1] failed to process wallet callback", "step", "4.1", "txn_id", payload.TxnID, "error", err)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
+		}
+
+		if record == nil {
+			// Not found in MongoDB
+			http.Error(w, "Transaction Not Found", http.StatusNotFound)
+			return
+		}
+
+		// ── STEP 5: Fire Merchant Webhook ────────────────────────────────
+		if payload.WalletStatus == "SUCCESS" || payload.WalletStatus == "COMPLETED" {
+			if record.WebhookURL == "" {
+				slog.Warn("[STEP 5] Merchant webhook URL is empty, skipping dispatch",
+					"step", 5,
+					"merchant_id", record.MerchantID,
+					"txn_id", record.TxnID,
+				)
+				db.MarkMerchantNotifiedSkipped(r.Context(), record.TxnID, "skipped_no_url")
+			} else {
+				evtName := "payment.success"
+				webhookPayload := dispatcher.WebhookPayload{
+					Event:        evtName,
+					TxnID:        record.TxnID,
+					OrderID:      record.RefID,
+					Status:       record.PaymentHubStatus,
+					Amount:       record.Amount,
+					Currency:     record.Currency,
+					GatewayRefNo: record.ReferenceNo,
+					Connector:    record.ConnectorCode,
+					Timestamp:    record.CreatedAt.Format(time.RFC3339),
+				}
+
+				encryptPayload := cfg.Flags["encrypt_payload"]
+				encKey := cfg.Secrets["encryption_key"]
+
+				dispatchErr := dispatcher.DispatchWebhook(r.Context(), webhookPayload, record.WebhookURL, record.MerchantID, encKey, encryptPayload)
+				if dispatchErr != nil {
+					slog.Error("[STEP 5] Webhook dispatch failed", "step", 5, "txn_id", record.TxnID, "error", dispatchErr)
+					// We return an error so the wallet retries the callback
+					http.Error(w, "Webhook Delivery Failed", http.StatusInternalServerError)
+					return
+				}
+				
+				// Success
+				db.MarkMerchantNotified(r.Context(), record.TxnID)
+			}
 		}
 
 		w.Header().Set("Content-Type", "application/json")

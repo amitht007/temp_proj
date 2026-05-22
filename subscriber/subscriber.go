@@ -20,41 +20,28 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 	slog.Info("Subscriber starting", "subscription", subID, "max_concurrent", maxConcurrent)
 
 	err := sub.Receive(ctx, func(ctx context.Context, msg *pubsub.Message) {
-		// ── [LOG] Raw Pub/Sub message ─────────────────────────────────────
-		slog.Info("[PUBSUB] Raw message received",
-			"msg_id", msg.ID,
-			"publish_time", msg.PublishTime,
-			"raw_data", string(msg.Data),
-		)
 
-		// Expected payload format: {"message": {...}, "key": "..."}
+		// ── Parse the envelope ────────────────────────────────────────────
 		var payload struct {
 			Message dispatcher.PaymentEvent `json:"message"`
 			Key     string                  `json:"key"`
 		}
 		if err := json.Unmarshal(msg.Data, &payload); err != nil {
-			slog.Error("[PUBSUB] Failed to unmarshal message", "error", err, "raw_data", string(msg.Data))
+			slog.Error("[STEP 1] Failed to unmarshal Pub/Sub message",
+				"step", 1,
+				"error", err,
+				"raw_data", string(msg.Data),
+			)
 			msg.Nack()
 			return
 		}
 
 		event := payload.Message
 
-		// ── [LOG] Parsed event ────────────────────────────────────────────
-		slog.Info("[PUBSUB] Parsed payment event",
-			"txn_id", event.ID,
-			"merchant_id", event.MerchantID,
-			"amount", string(event.Amount),
-			"currency", event.Currency,
-			"status", event.Status,
-			"ref_id", event.RefID,
-			"reference_no", dispatcher.SafeString(event.ReferenceNo),
-			"connector_code", event.ConnectorCode,
-		)
-
-		// ── 1. Basic validation & Status Filter ─────────────────────────────
+		// ── STEP 1: Basic validation + status filter ──────────────────────
 		if event.MerchantID == "" || event.ID == "" {
-			slog.Warn("[PUBSUB] Invalid event: missing merchant_id or txn_id",
+			slog.Warn("[STEP 1] Invalid event: missing merchant_id or txn_id",
+				"step", 1,
 				"merchant_id", event.MerchantID,
 				"txn_id", event.ID,
 			)
@@ -63,73 +50,132 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 		}
 
 		if strings.ToLower(event.Status) != "success" {
-			slog.Info("[PUBSUB] Skipping event: status is not success", "txn_id", event.ID, "status", event.Status)
+			// Silently ACK non-success events — nothing to do
 			msg.Ack()
 			return
 		}
 
-		// ── 2. Fetch Merchant Details ─────────────────────────────────────
-		slog.Info("[PIPELINE] Fetching merchant details from onboarding DB", "merchant_id", event.MerchantID)
-		details, err := db.FetchMerchantDetails(ctx, event.MerchantID)
-		if err != nil {
-			slog.Error("[PIPELINE] Failed to fetch merchant details", "txn_id", event.ID, "merchant_id", event.MerchantID, "error", err)
-			msg.Nack()
-			return
-		}
-		slog.Info("[PIPELINE] Merchant details fetched",
+		// ── Log raw message ONLY for success events ───────────────────────
+		slog.Info("[STEP 1] Success event received from Pub/Sub",
+			"step", 1,
+			"txn_id", event.ID,
+			"msg_id", msg.ID,
+			"publish_time", msg.PublishTime,
 			"merchant_id", event.MerchantID,
-			"wallet_id", details.WalletID,
-			"user_id", details.UserID,
-			"webhook_url", details.WebhookURL,
+			"status", event.Status,
+			"amount", string(event.Amount),
+			"currency", event.Currency,
+			"ref_id", event.RefID,
+			"rrn", dispatcher.SafeString(event.RRN),
+			"reference_no", dispatcher.SafeString(event.ReferenceNo),
+			"user_id", string(event.UserID),
+			"wallet_id_from_event", string(event.WalletID),
+			"wallet_transaction_id_from_event", string(event.WalletTransactionID),
+			"connector_code", event.ConnectorCode,
+			"raw_data", string(msg.Data),
 		)
 
-		// ── 3. Save Transaction to MongoDB (status: processing) ───────────
-		slog.Info("[PIPELINE] Saving transaction to MongoDB", "txn_id", event.ID)
-		isNew, err := db.SaveTransaction(ctx, event, details)
-		if err != nil {
-			slog.Error("[PIPELINE] Failed to save transaction", "txn_id", event.ID, "error", err)
-			msg.Nack()
-			return
-		}
-		
-		// ── 4. Fire Wallet Credit (async) ONLY if this is a new message ───
-		if isNew {
-			slog.Info("[PIPELINE] Firing wallet credit request (async)",
-				"txn_id", event.ID,
-				"wallet_id", details.WalletID,
-				"user_id", details.UserID,
-				"internal_wallet_url", internalWalletURL,
-				"callback_url", walletCallbackURL,
-			)
-			go dispatcher.FireWalletCredit(event, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL)
-		} else {
-			slog.Info("[PIPELINE] Skipping wallet credit, transaction already exists (Idempotent replay)", "txn_id", event.ID)
-		}
-
-		// ── 5. Dispatch Webhook ───────────────────────────────────────────
-		if details.WebhookURL == "" {
-			slog.Error("[PIPELINE] Merchant webhook URL is empty, skipping dispatch",
-				"merchant_id", event.MerchantID,
-				"txn_id", event.ID,
-			)
-			msg.Ack()
-			return
-		}
-
-		slog.Info("[PIPELINE] Dispatching webhook",
+		// ── STEP 2: Query merchants collection for walletId + webhook_url ─
+		slog.Info("[STEP 2] Fetching merchant details from onboarding DB",
+			"step", 2,
 			"txn_id", event.ID,
 			"merchant_id", event.MerchantID,
-			"webhook_url", details.WebhookURL,
-			"encrypt_payload", encryptPayload,
 		)
-
-		if err := dispatcher.DispatchWebhook(ctx, event, details.WebhookURL, encryptionKey, encryptPayload); err != nil {
-			slog.Error("[PIPELINE] Webhook dispatch failed", "txn_id", event.ID, "webhook_url", details.WebhookURL, "error", err)
+		details, err := db.FetchMerchantDetails(ctx, event.MerchantID)
+		if err != nil {
+			slog.Error("[STEP 2] Failed to fetch merchant details",
+				"step", 2,
+				"txn_id", event.ID,
+				"merchant_id", event.MerchantID,
+				"error", err,
+			)
 			msg.Nack()
 			return
 		}
 
-		slog.Info("[PIPELINE] Webhook dispatched successfully, acking message", "txn_id", event.ID)
+		// ── STEP 3: Idempotency check + Save to MongoDB ───────────────────
+		slog.Info("[STEP 3] Saving transaction to MongoDB",
+			"step", 3,
+			"txn_id", event.ID,
+		)
+		isNew, err := db.SaveTransaction(ctx, event, details)
+		if err != nil {
+			slog.Error("[STEP 3] Failed to save transaction to MongoDB",
+				"step", 3,
+				"txn_id", event.ID,
+				"error", err,
+			)
+			msg.Nack()
+			return
+		}
+
+		// ── If record exists, check whether we should retry or skip ───────
+		if !isNew {
+			existing, fetchErr := db.GetTransaction(ctx, event.ID)
+			if fetchErr != nil {
+				slog.Error("[STEP 3] Failed to fetch existing transaction for idempotency check",
+					"step", 3,
+					"txn_id", event.ID,
+					"error", fetchErr,
+				)
+				msg.Nack()
+				return
+			}
+			if existing != nil && existing.CallbackStatus == "200" && existing.MerchantNotified == true {
+				slog.Info("[STEP 3] Transaction fully processed (callback=200, notified=true). ACKing.",
+					"step", 3,
+					"txn_id", event.ID,
+				)
+				msg.Ack()
+				return
+			}
+			slog.Info("[STEP 3] Transaction exists but not fully done — retrying wallet credit",
+				"step", 3,
+				"txn_id", event.ID,
+				"callback_status", func() string {
+					if existing != nil {
+						return existing.CallbackStatus
+					}
+					return "unknown"
+				}(),
+				"merchant_notified", func() bool {
+					if existing != nil {
+						return existing.MerchantNotified
+					}
+					return false
+				}(),
+			)
+		} else {
+			// First time: log the raw message with is_first=1
+			slog.Info("[STEP 3] First time seeing this transaction",
+				"step", 3,
+				"txn_id", event.ID,
+				"is_first", 1,
+			)
+		}
+
+		// ── STEP 4: Fire wallet credit (async) ────────────────────────────
+		// walletId → from merchants DB (details.WalletID)
+		// userid   → from Pub/Sub event directly (string(event.UserID))
+		userIDFromEvent := string(event.UserID)
+		curlPreview := "curl -X POST '" + internalWalletURL + "' (walletId=" +
+			strings.TrimSpace(fmt.SprintWalletID(details.WalletID)) + " userid=" + userIDFromEvent + ")"
+		slog.Info("[STEP 4] Firing wallet credit request",
+			"step", 4,
+			"txn_id", event.ID,
+			"wallet_id_from_db", details.WalletID,
+			"user_id_from_event", userIDFromEvent,
+			"internal_wallet_url", internalWalletURL,
+			"callback_url", walletCallbackURL,
+			"preview", curlPreview,
+		)
+		go dispatcher.FireWalletCredit(event, details.WalletID, userIDFromEvent, internalWalletURL, walletCallbackURL)
+
+		// ACK now — callback handler (step 4.1 → 5) takes care of the rest asynchronously
+		slog.Info("[STEP 4] Pub/Sub message ACKed after firing wallet credit",
+			"step", 4,
+			"txn_id", event.ID,
+		)
 		msg.Ack()
 	})
 

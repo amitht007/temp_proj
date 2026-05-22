@@ -227,7 +227,7 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 		record.RefID,
 		amount,
 		record.Currency,
-		record.Status,
+		record.PaymentHubStatus,
 		record.Message,
 		record.CreatedAt,
 		record.UpdatedAt,

@@ -25,38 +25,36 @@ const (
 // ── Structs ───────────────────────────────────────────────────────────────────
 
 // MerchantDetails holds the fields we pull from the onboarding 'merchants'
-// collection. All fields needed for wallet credit + webhook dispatch live here.
+// collection. Only walletId and webhook_url are fetched from DB.
+// Everything else (user_id, rrn, reference_no, etc.) comes from the Pub/Sub event.
 type MerchantDetails struct {
 	WalletIDRaw interface{} `bson:"walletId"`
-	UserIDRaw   interface{} `bson:"user_id"`
 	WebhookURL  string      `bson:"webhook_url"`
 
-	// These will be populated after decoding
-	WalletID int    `bson:"-"`
-	UserID   string `bson:"-"`
+	// Populated after decoding
+	WalletID int `bson:"-"`
 }
 
-// TransactionRecord is what we insert into the 'transactions' collection
-// when a new Pub/Sub message arrives. It combines the raw event fields with
-// the merchant-specific data fetched from the DB.
+// TransactionRecord is what we insert into the 'transactions_status' collection.
 type TransactionRecord struct {
-	TxnID               string    `bson:"txn_id"`
-	MerchantID          string    `bson:"merchant_id"`
-	RefID               string    `bson:"ref_id"`
-	ReferenceNo         string    `bson:"reference_no"`
-	ConnectorCode       string    `bson:"connector_code"`
-	Status              string    `bson:"status"`          // pipeline status: processing | completed | failed
-	PaymentStatus       string    `bson:"payment_status"`  // raw status from the event: success | failed | ...
-	Amount              string    `bson:"amount"`
-	Currency            string    `bson:"currency"`
-	WalletID            int       `bson:"walletid"`
-	UserID              string    `bson:"userid"`
-	WebhookURL          string    `bson:"webhook_url"`
-	WalletTransactionID string    `bson:"wallet_transaction_id"`
-	Message             string    `bson:"message"`
-	RRN                 string    `bson:"rrn"`
-	CreatedAt           time.Time `bson:"created_at"`
-	UpdatedAt           time.Time `bson:"updated_at"`
+	TxnID               string    `bson:"txn_id"                json:"txn_id"`
+	MerchantID          string    `bson:"merchant_id"           json:"merchant_id"`
+	RefID               string    `bson:"ref_id"                json:"ref_id"`
+	ReferenceNo         string    `bson:"reference_no"          json:"reference_no"`
+	ConnectorCode       string    `bson:"connector_code"        json:"connector_code"`
+	PaymentHubStatus    string    `bson:"payment_hub_status"    json:"payment_hub_status"`  // "success" from event
+	Amount              string    `bson:"amount"                json:"amount"`
+	Currency            string    `bson:"currency"              json:"currency"`
+	WalletID            int       `bson:"walletid"              json:"walletid"`             // from merchants DB
+	UserID              string    `bson:"userid"                json:"userid"`               // from Pub/Sub event
+	WebhookURL          string    `bson:"webhook_url"           json:"webhook_url"`
+	WalletTransactionID string    `bson:"wallet_transaction_id" json:"wallet_transaction_id"` // from Pub/Sub event
+	Message             string    `bson:"message"               json:"message"`
+	RRN                 string    `bson:"rrn"                   json:"rrn"`                  // from Pub/Sub event
+	MerchantNotified    bool      `bson:"merchant_notified"     json:"merchant_notified"`    // false → true after webhook 2xx
+	CallbackStatus      string    `bson:"callback_status"       json:"callback_status"`      // "" → "200" on success callback
+	CreatedAt           time.Time `bson:"created_at"            json:"created_at"`
+	UpdatedAt           time.Time `bson:"updated_at"            json:"updated_at"`
 }
 
 // ── DB Client ─────────────────────────────────────────────────────────────────
@@ -102,7 +100,7 @@ func Init(ctx context.Context, secretResourceName string, certPrefix string, dat
 }
 
 // InitOnboarding bootstraps a read-only connection to the onboarding MongoDB
-// (used to look up merchant webhook URLs and wallet IDs from the merchants collection).
+// (used to look up merchant walletId and webhook_url from the merchants collection).
 func InitOnboarding(ctx context.Context, secretResourceName string, database string) error {
 	if secretResourceName == "" {
 		slog.Warn("db.InitOnboarding: onboarding_db_sm not set, merchant lookups will fail")
@@ -172,30 +170,29 @@ func Close(ctx context.Context) {
 // ── Business Logic ────────────────────────────────────────────────────────────
 
 // FetchMerchantDetails queries the onboarding 'merchants' collection by merchant_id.
-// Uses the dedicated onboarding DB connection (onb) which has read access to the merchants collection.
+// Only fetches walletId and webhook_url — everything else comes from the Pub/Sub event.
 func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetails, error) {
-	slog.Info("[DB] FetchMerchantDetails called", "merchant_id", merchantID)
+	slog.Info("[STEP 2] Querying merchants collection", "merchant_id", merchantID)
 
 	if onb == nil {
-		slog.Error("[DB] onboarding DB client is nil — was InitOnboarding called?", "merchant_id", merchantID)
+		slog.Error("[STEP 2] onboarding DB client is nil — was InitOnboarding called?", "merchant_id", merchantID)
 		return MerchantDetails{}, fmt.Errorf("onboarding DB not initialized")
 	}
 
 	filter := bson.M{"_id": merchantID}
-	slog.Info("[DB] Executing FindOne on merchants", "merchant_id", merchantID, "filter", filter)
 
 	var details MerchantDetails
 	err := onb.merchants.FindOne(ctx, filter).Decode(&details)
 	if err == mongo.ErrNoDocuments {
-		slog.Warn("[DB] Merchant not found in onboarding collection", "merchant_id", merchantID)
+		slog.Warn("[STEP 2] Merchant not found in onboarding collection", "merchant_id", merchantID)
 		return MerchantDetails{}, fmt.Errorf("merchant not found: %s", merchantID)
 	}
 	if err != nil {
-		slog.Error("[DB] FetchMerchantDetails query failed", "merchant_id", merchantID, "error", err)
+		slog.Error("[STEP 2] FetchMerchantDetails query failed", "merchant_id", merchantID, "error", err)
 		return MerchantDetails{}, fmt.Errorf("db: FetchMerchantDetails query failed for %s: %w", merchantID, err)
 	}
 
-	// ── Parse WalletID into int ──
+	// ── Parse WalletID into int (handles string, int64, float64 from BSON) ──
 	switch v := details.WalletIDRaw.(type) {
 	case string:
 		details.WalletID, _ = strconv.Atoi(v)
@@ -209,43 +206,36 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 		details.WalletID = int(v)
 	}
 
-	// ── Parse UserID into string ──
-	if details.UserIDRaw != nil {
-		switch v := details.UserIDRaw.(type) {
-		case float64:
-			details.UserID = fmt.Sprintf("%.0f", v)
-		case int, int32, int64:
-			details.UserID = fmt.Sprintf("%d", v)
-		case string:
-			// If it's stored as a string but in scientific notation (e.g. "6.66665654927354e+15")
-			if strings.Contains(v, "e") || strings.Contains(v, "E") {
-				if fv, err := strconv.ParseFloat(v, 64); err == nil {
-					details.UserID = fmt.Sprintf("%.0f", fv)
-				} else {
-					details.UserID = v
-				}
-			} else {
-				details.UserID = v
-			}
-		default:
-			details.UserID = fmt.Sprintf("%v", v)
-		}
-	}
-
-	slog.Info("[DB] FetchMerchantDetails success",
+	slog.Info("[STEP 2] Merchant details fetched successfully",
+		"step", 2,
 		"merchant_id", merchantID,
 		"wallet_id", details.WalletID,
-		"user_id", details.UserID,
 		"webhook_url", details.WebhookURL,
 	)
 
 	return details, nil
 }
 
-// SaveTransaction inserts a new transaction record with status "processing" into Mongo and Cassandra.
-// Returns (true, nil) if it was newly inserted, or (false, nil) if it already existed (idempotent).
+// GetTransaction fetches a transaction record by txn_id. Used for idempotency checks.
+func GetTransaction(ctx context.Context, txnID string) (*TransactionRecord, error) {
+	filter := bson.M{"txn_id": txnID}
+	var record TransactionRecord
+	if err := mgo.transactions.FindOne(ctx, filter).Decode(&record); err != nil {
+		if err == mongo.ErrNoDocuments {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("db: GetTransaction failed for txn_id=%s: %w", txnID, err)
+	}
+	return &record, nil
+}
+
+// SaveTransaction inserts a new transaction record into Mongo (idempotent via $setOnInsert).
+// Returns (true, nil) if it was newly inserted, or (false, nil) if it already existed.
+// Data sourcing:
+//   - walletId          → from merchants DB (details.WalletID)
+//   - user_id, rrn, reference_no, wallet_transaction_id → from Pub/Sub event directly
 func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails) (bool, error) {
-	slog.Info("db: SaveTransaction", "txn_id", event.ID)
+	slog.Info("[STEP 3] SaveTransaction called", "step", 3, "txn_id", event.ID)
 
 	now := time.Now().UTC()
 
@@ -253,150 +243,184 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		TxnID:               event.ID,
 		MerchantID:          event.MerchantID,
 		RefID:               event.RefID,
-		ReferenceNo:         dispatcher.SafeString(event.ReferenceNo),
+		ReferenceNo:         dispatcher.SafeString(event.ReferenceNo), // from Pub/Sub event
 		ConnectorCode:       event.ConnectorCode,
-		Status:              "processing",
-		PaymentStatus:       event.Status,
-		Amount:              string(event.Amount),
+		PaymentHubStatus:    event.Status,                             // "success" from event
+		Amount:              string(event.Amount),                     // FlexibleString → string
 		Currency:            event.Currency,
-		WalletID:            details.WalletID,
-		UserID:              details.UserID,
-		WebhookURL:          details.WebhookURL,
-		WalletTransactionID: string(event.WalletTransactionID),
+		WalletID:            details.WalletID,                         // from merchants DB
+		UserID:              string(event.UserID),                     // from Pub/Sub event directly
+		WebhookURL:          details.WebhookURL,                       // from merchants DB
+		WalletTransactionID: string(event.WalletTransactionID),        // from Pub/Sub event
 		Message:             dispatcher.SafeString(event.Message),
-		RRN:                 dispatcher.SafeString(event.RRN),
+		RRN:                 dispatcher.SafeString(event.RRN),          // from Pub/Sub event
+		MerchantNotified:    false,
+		CallbackStatus:      "",
 		CreatedAt:           now,
 		UpdatedAt:           now,
 	}
 
 	filter := bson.M{"txn_id": event.ID}
-	update := bson.M{
-		"$setOnInsert": record,
-	}
+	update := bson.M{"$setOnInsert": record}
 	opts := options.Update().SetUpsert(true)
 
 	res, err := mgo.transactions.UpdateOne(ctx, filter, update, opts)
 	if err != nil {
-		slog.Error("[DB] SaveTransaction (Mongo) failed", "txn_id", event.ID, "error", err)
+		slog.Error("[STEP 3] SaveTransaction (Mongo) failed", "step", 3, "txn_id", event.ID, "error", err)
 		return false, fmt.Errorf("db: SaveTransaction (Mongo) failed for txn_id=%s: %w", event.ID, err)
 	}
 
 	isNew := res.UpsertedCount > 0
 	if isNew {
-		slog.Info("[DB] SaveTransaction (Mongo) succeeded - NEW RECORD", "txn_id", event.ID)
+		recordJSON, _ := json.Marshal(record)
+		slog.Info("[STEP 3] NEW record inserted into MongoDB",
+			"step", 3,
+			"txn_id", event.ID,
+			"is_new", true,
+			"record", string(recordJSON),
+		)
 	} else {
-		slog.Info("[DB] SaveTransaction (Mongo) skipped - RECORD ALREADY EXISTS", "txn_id", event.ID)
-	}
-
-	// ── Log the entire payload being inserted ──────────────────────────
-	recordJSON, _ := json.Marshal(record)
-	slog.Info("[DB] PAYLOAD TRACE - Inserting record into DBs", 
-		"txn_id", record.TxnID, 
-		"record", string(recordJSON),
-	)
-
-	// ── Insert into Cassandra ──────────────────────────────────────────
-	if err := InsertTransaction(ctx, record); err != nil {
-		slog.Error("[DB] SaveTransaction (Cassandra) failed", "txn_id", event.ID, "error", err)
-		// Non-fatal right now
-	} else {
-		slog.Info("[DB] SaveTransaction (Cassandra) succeeded", "txn_id", event.ID)
+		slog.Info("[STEP 3] Record already exists in MongoDB (idempotent replay)",
+			"step", 3,
+			"txn_id", event.ID,
+			"is_new", false,
+		)
 	}
 
 	return isNew, nil
 }
 
-// UpdateTransactionStatus updates the pipeline status field on an existing transaction.
-func UpdateTransactionStatus(ctx context.Context, txnID string, status string) error {
-	slog.Info("db: UpdateTransactionStatus", "txn_id", txnID, "status", status)
+// WalletCallbackPayload is the body received from the wallet service on our callback URL.
+type WalletCallbackPayload struct {
+	TxnID                  string         `json:"txnid"`
+	WalletStatus           string         `json:"walletStatus"`
+	WalletStatusDesc       string         `json:"walletStatusDesc"`
+	WalletStatusCode       int            `json:"walletStatusCode"`
+	WalletTransactionID    FlexibleInt64  `json:"walletTransactionID"`
+	ApiWalletTransactionID int64          `json:"apiwalletTransactionID"`
+	UserID                 string         `json:"userid"`
+}
 
-	filter := bson.M{"txn_id": txnID}
-	update := bson.M{
-		"$set": bson.M{
-			"status":     status,
-			"updated_at": time.Now().UTC(),
-		},
+// FlexibleInt64 handles JSON numbers that may come as string or number.
+type FlexibleInt64 int64
+
+func (f *FlexibleInt64) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || string(b) == "null" {
+		*f = 0
+		return nil
 	}
-
-	res, err := mgo.transactions.UpdateOne(ctx, filter, update)
+	// Strip quotes if string
+	s := strings.Trim(string(b), "\"")
+	v, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
-		return fmt.Errorf("db: UpdateTransactionStatus (Mongo) failed for txn_id=%s: %w", txnID, err)
+		// Try float → int (handles scientific notation)
+		fv, ferr := strconv.ParseFloat(s, 64)
+		if ferr != nil {
+			return ferr
+		}
+		*f = FlexibleInt64(int64(fv))
+		return nil
 	}
-	if res.MatchedCount == 0 {
-		slog.Warn("db: UpdateTransactionStatus (Mongo) — txn_id not found", "txn_id", txnID)
-	}
-
-
-
+	*f = FlexibleInt64(v)
 	return nil
 }
 
-// WalletCallbackPayload is the body received from the wallet service on our callback URL.
-type WalletCallbackPayload struct {
-	TxnID                  string `json:"txnid"`
-	WalletStatus           string `json:"walletStatus"`
-	WalletStatusDesc       string `json:"walletStatusDesc"`
-	WalletStatusCode       int    `json:"walletStatusCode"`
-	WalletTransactionID    int64  `json:"walletTransactionID"`
-	ApiWalletTransactionID int64  `json:"apiwalletTransactionID"`
-}
-
 // UpdateWalletCallback is called when the wallet service POSTs back to our /callback endpoint.
-// It:
-//  1. Maps walletStatus → a normalised pipeline status ("completed" / "failed" / "pending")
-//  2. Updates the MongoDB transaction record with wallet_transaction_id + status
-//  3. Fetches the full record and inserts it into Cassandra
-func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) error {
-	slog.Info("db: UpdateWalletCallback", "txn_id", cb.TxnID, "wallet_status", cb.WalletStatus, "wallet_txn_id", cb.WalletTransactionID)
+// It ALWAYS inserts into Cassandra regardless of wallet status.
+// Returns the full updated TransactionRecord (so the caller can fire the merchant webhook).
+func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*TransactionRecord, error) {
+	slog.Info("[STEP 4.1] Wallet callback received",
+		"step", "4.1",
+		"txn_id", cb.TxnID,
+		"wallet_status", cb.WalletStatus,
+		"wallet_txn_id", int64(cb.WalletTransactionID),
+	)
 
-	// Normalise wallet status → our internal pipeline status
-	pipelineStatus := "pending"
-	switch cb.WalletStatus {
-	case "SUCCESS", "COMPLETED", "INPROGRESS": // Wallet might send INPROGRESS first, SUCCESS later
-		// If the status is terminal, mark it so. For now, INPROGRESS doesn't fully complete it,
-		// but let's map according to what's logical. 
-		pipelineStatus = "processing"
-		if cb.WalletStatus == "SUCCESS" || cb.WalletStatus == "COMPLETED" {
-			pipelineStatus = "completed"
-		}
-	case "FAILED", "REVERSED":
-		pipelineStatus = "failed"
+	walletTxnIDStr := fmt.Sprintf("%d", int64(cb.WalletTransactionID))
+	now := time.Now().UTC()
+	callbackStatus := "non_200"
+	if cb.WalletStatus == "SUCCESS" || cb.WalletStatus == "COMPLETED" {
+		callbackStatus = "200"
 	}
 
-	now := time.Now().UTC()
-	walletTxnIDStr := fmt.Sprintf("%d", cb.WalletTransactionID)
-
-	// 1. Update Mongo
+	// 1. Update MongoDB with callback result
 	filter := bson.M{"txn_id": cb.TxnID}
 	update := bson.M{
 		"$set": bson.M{
-			"status":               pipelineStatus,
 			"wallet_transaction_id": walletTxnIDStr,
-			"message":              cb.WalletStatusDesc,
-			"updated_at":           now,
+			"callback_status":       callbackStatus,
+			"message":               cb.WalletStatusDesc,
+			"updated_at":            now,
 		},
 	}
+
 	res, err := mgo.transactions.UpdateOne(ctx, filter, update)
 	if err != nil {
-		return fmt.Errorf("db: UpdateWalletCallback (Mongo) failed for txn_id=%s: %w", cb.TxnID, err)
+		return nil, fmt.Errorf("db: UpdateWalletCallback (Mongo) failed for txn_id=%s: %w", cb.TxnID, err)
 	}
 	if res.MatchedCount == 0 {
-		slog.Warn("db: UpdateWalletCallback — txn_id not found in Mongo", "txn_id", cb.TxnID)
-		return nil
+		slog.Warn("[STEP 4.1] txn_id not found in MongoDB", "step", "4.1", "txn_id", cb.TxnID)
+		return nil, nil
 	}
 
-	// 2. Fetch the updated record so we can mirror it to Cassandra
+	slog.Info("[STEP 4.1] MongoDB updated with callback result",
+		"step", "4.1",
+		"txn_id", cb.TxnID,
+		"callback_status", callbackStatus,
+		"wallet_txn_id", walletTxnIDStr,
+	)
+
+	// 2. Fetch the full updated record (for Cassandra write + webhook firing)
 	var record TransactionRecord
 	if err := mgo.transactions.FindOne(ctx, filter).Decode(&record); err != nil {
-		slog.Error("db: UpdateWalletCallback — could not fetch record for Cassandra write", "txn_id", cb.TxnID, "error", err)
-		return nil // Mongo already updated; Cassandra failure is non-fatal
+		slog.Error("[STEP 4.1] Could not fetch record after update", "step", "4.1", "txn_id", cb.TxnID, "error", err)
+		return nil, fmt.Errorf("db: UpdateWalletCallback fetch failed for txn_id=%s: %w", cb.TxnID, err)
 	}
 
-	// 3. Insert into Cassandra
+	// 3. ALWAYS insert into Cassandra (regardless of wallet status)
+	slog.Info("[STEP 4.1] Inserting into Cassandra (always, regardless of wallet status)",
+		"step", "4.1",
+		"txn_id", cb.TxnID,
+		"wallet_status", cb.WalletStatus,
+	)
 	if err := InsertTransaction(ctx, record); err != nil {
-		slog.Error("db: UpdateWalletCallback — Cassandra insert failed", "txn_id", cb.TxnID, "error", err)
-		// Non-fatal — Mongo is the primary source of truth
+		slog.Error("[STEP 4.1] Cassandra insert failed (non-fatal)", "step", "4.1", "txn_id", cb.TxnID, "error", err)
+	} else {
+		slog.Info("[STEP 4.1] Cassandra insert successful", "step", "4.1", "txn_id", cb.TxnID)
 	}
 
+	return &record, nil
+}
+
+// MarkMerchantNotified sets merchant_notified=true after successful webhook delivery.
+func MarkMerchantNotified(ctx context.Context, txnID string) error {
+	filter := bson.M{"txn_id": txnID}
+	update := bson.M{
+		"$set": bson.M{
+			"merchant_notified": true,
+			"updated_at":        time.Now().UTC(),
+		},
+	}
+	_, err := mgo.transactions.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return fmt.Errorf("db: MarkMerchantNotified failed for txn_id=%s: %w", txnID, err)
+	}
+	slog.Info("[STEP 5] merchant_notified marked true", "step", 5, "txn_id", txnID)
+	return nil
+}
+
+// MarkMerchantNotifiedSkipped sets merchant_notified="skipped_no_url" when no webhook URL is configured.
+func MarkMerchantNotifiedSkipped(ctx context.Context, txnID string, reason string) error {
+	filter := bson.M{"txn_id": txnID}
+	update := bson.M{
+		"$set": bson.M{
+			"merchant_notified": reason,
+			"updated_at":        time.Now().UTC(),
+		},
+	}
+	_, err := mgo.transactions.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return fmt.Errorf("db: MarkMerchantNotifiedSkipped failed for txn_id=%s: %w", txnID, err)
+	}
 	return nil
 }
