@@ -187,8 +187,10 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 		INSERT INTO isu_mpurse_db.payments (
 			id, merchant_id, connector_code, reference_no, ref_id,
 			amount, currency, status, message, created_at, updated_at,
-			rrn, user_id, wallet_id, wallet_transaction_id, param1, param2
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			rrn, user_id, wallet_id, wallet_transaction_id, param1, param2,
+			payer_vpa, settlement_status, settlement_amount_f,
+			fee_f, fee_gst_f, surcharge_f, surcharge_gst_f, refund_amount_f
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	amount, _ := strconv.ParseFloat(string(record.Amount), 64)
@@ -213,6 +215,14 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 		"wallet_transaction_id": record.WalletTransactionID,
 		"param1":                "",
 		"param2":                "",
+		"payer_vpa":             record.PayerVPA,
+		"settlement_status":     record.SettlementStatus,
+		"settlement_amount_f":   record.SettlementAmountF,
+		"fee_f":                 record.FeeF,
+		"fee_gst_f":             record.FeeGstF,
+		"surcharge_f":           record.SurchargeF,
+		"surcharge_gst_f":       record.SurchargeGstF,
+		"refund_amount_f":       record.RefundAmountF,
 	}
 	cassPayloadBytes, _ := json.Marshal(cassPayload)
 	slog.Info("[CASSANDRA] Executing INSERT query", "txn_id", record.TxnID, "query_payload", string(cassPayloadBytes))
@@ -235,6 +245,14 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 		record.WalletTransactionID,
 		"", // param1
 		"", // param2
+		record.PayerVPA,
+		record.SettlementStatus,
+		record.SettlementAmountF,
+		record.FeeF,
+		record.FeeGstF,
+		record.SurchargeF,
+		record.SurchargeGstF,
+		record.RefundAmountF,
 	).WithContext(ctx).Exec()
 
 	if err != nil {

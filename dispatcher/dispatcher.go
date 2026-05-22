@@ -79,6 +79,14 @@ type PaymentEvent struct {
 	UserID              FlexibleString `json:"userid"`              // Notice: new payload uses "userid"
 	WalletID            FlexibleString `json:"walletid"`            // Notice: new payload uses "walletid"
 	WalletTransactionID FlexibleString `json:"walletTransactionID"` // Notice: new payload uses "walletTransactionID"
+	PayerVPA            *string        `json:"payer_vpa"`
+	SettlementStatus    *bool          `json:"settlement_status"`
+	SettlementAmountF   *float64       `json:"settlement_amount_f"`
+	FeeF                *float64       `json:"fee_f"`
+	FeeGstF             *float64       `json:"fee_gst_f"`
+	SurchargeF          *float64       `json:"surcharge_f"`
+	SurchargeGstF       *float64       `json:"surcharge_gst_f"`
+	RefundAmountF       *float64       `json:"refund_amount_f"`
 }
 
 // WebhookPayload is the original data structure. Now used as the inner plaintext.
@@ -100,6 +108,22 @@ func SafeString(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// SafeBool dereferences a bool pointer safely.
+func SafeBool(b *bool) bool {
+	if b == nil {
+		return false
+	}
+	return *b
+}
+
+// SafeFloat64 dereferences a float64 pointer safely.
+func SafeFloat64(f *float64) float64 {
+	if f == nil {
+		return 0
+	}
+	return *f
 }
 
 // EncryptedPayload is what actually gets sent.

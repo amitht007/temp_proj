@@ -55,6 +55,14 @@ type TransactionRecord struct {
 	RRN                 string    `bson:"rrn"                   json:"rrn"`               // from Pub/Sub event
 	MerchantNotified    bool      `bson:"merchant_notified"     json:"merchant_notified"` // false → true after webhook 2xx
 	CallbackStatus      string    `bson:"callback_status"       json:"callback_status"`   // "" → "200" on success callback
+	PayerVPA            string    `bson:"payer_vpa"             json:"payer_vpa"`
+	SettlementStatus    bool      `bson:"settlement_status"     json:"settlement_status"`
+	SettlementAmountF   float64   `bson:"settlement_amount_f"   json:"settlement_amount_f"`
+	FeeF                float64   `bson:"fee_f"                 json:"fee_f"`
+	FeeGstF             float64   `bson:"fee_gst_f"             json:"fee_gst_f"`
+	SurchargeF          float64   `bson:"surcharge_f"           json:"surcharge_f"`
+	SurchargeGstF       float64   `bson:"surcharge_gst_f"       json:"surcharge_gst_f"`
+	RefundAmountF       float64   `bson:"refund_amount_f"       json:"refund_amount_f"`
 	CreatedAt           time.Time `bson:"created_at"            json:"created_at"`
 	UpdatedAt           time.Time `bson:"updated_at"            json:"updated_at"`
 }
@@ -281,6 +289,14 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		RRN:                 dispatcher.SafeString(event.RRN), // from Pub/Sub event
 		MerchantNotified:    false,
 		CallbackStatus:      "",
+		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
+		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
+		SettlementAmountF:   dispatcher.SafeFloat64(event.SettlementAmountF),
+		FeeF:                dispatcher.SafeFloat64(event.FeeF),
+		FeeGstF:             dispatcher.SafeFloat64(event.FeeGstF),
+		SurchargeF:          dispatcher.SafeFloat64(event.SurchargeF),
+		SurchargeGstF:       dispatcher.SafeFloat64(event.SurchargeGstF),
+		RefundAmountF:       dispatcher.SafeFloat64(event.RefundAmountF),
 		CreatedAt:           now,
 		UpdatedAt:           now,
 	}

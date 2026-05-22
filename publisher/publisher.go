@@ -58,10 +58,19 @@ type CallbackEvent struct {
 	WalletID            int       `json:"wallet_id"`
 	UserID              string    `json:"user_id"`
 	WalletTransactionID string    `json:"wallet_transaction_id"`
+	Message             string    `json:"message"`
 	RRN                 string    `json:"rrn"`
-	CallbackStatus      string    `json:"callback_status"`   // "200" or "non_200"
-	MerchantNotified    bool      `json:"merchant_notified"` // true once webhook 2xx received
-	WalletStatus        string    `json:"wallet_status"`     // raw wallet status: SUCCESS / FAILED
+	CallbackStatus      string    `json:"callback_status"`
+	MerchantNotified    bool      `json:"merchant_notified"`
+	WalletStatus        string    `json:"wallet_status"`
+	PayerVPA            string    `json:"payer_vpa"`
+	SettlementStatus    bool      `json:"settlement_status"`
+	SettlementAmountF   float64   `json:"settlement_amount_f"`
+	FeeF                float64   `json:"fee_f"`
+	FeeGstF             float64   `json:"fee_gst_f"`
+	SurchargeF          float64   `json:"surcharge_f"`
+	SurchargeGstF       float64   `json:"surcharge_gst_f"`
+	RefundAmountF       float64   `json:"refund_amount_f"`
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
 	PublishedAt         string    `json:"published_at"`
@@ -100,7 +109,9 @@ func (c *Client) Publish(ctx context.Context, event CallbackEvent) {
 
 	// Check result asynchronously — don't block the callback response
 	go func() {
-		msgID, err := result.Get(context.Background())
+		getCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		msgID, err := result.Get(getCtx)
 		if err != nil {
 			slog.Error("[PUBLISHER] Failed to publish callback event to topic",
 				"txn_id", event.TxnID,

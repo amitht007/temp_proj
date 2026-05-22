@@ -44,7 +44,11 @@ func StartWalletSub(ctx context.Context, client *pubsub.Client, subID string, ma
 			return
 		}
 
-		slog.Info("[WALLET SUB] Success event received", "txn_id", event.ID, "merchant_id", event.MerchantID)
+		slog.Info("[WALLET SUB] Success event received",
+			"txn_id", event.ID,
+			"merchant_id", event.MerchantID,
+			"raw_payload", string(msg.Data),
+		)
 
 		details, err := db.FetchMerchantDetails(ctx, event.MerchantID)
 		if err != nil {
