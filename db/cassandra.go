@@ -205,7 +205,7 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 		"ref_id":                record.RefID,
 		"amount":                amount,
 		"currency":              record.Currency,
-		"status":                record.Status,
+		"status":                record.PaymentHubStatus,
 		"message":               record.Message,
 		"created_at":            record.CreatedAt,
 		"updated_at":            record.UpdatedAt,
