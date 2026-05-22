@@ -25,14 +25,16 @@ const (
 // ── Structs ───────────────────────────────────────────────────────────────────
 
 // MerchantDetails holds the fields we pull from the onboarding 'merchants'
-// collection. Only walletId and webhook_url are fetched from DB.
-// Everything else (user_id, rrn, reference_no, etc.) comes from the Pub/Sub event.
+// collection. walletId and user_id are fetched from DB.
+// Everything else (rrn, reference_no, etc.) comes from the Pub/Sub event.
 type MerchantDetails struct {
 	WalletIDRaw interface{} `bson:"walletId"`
+	UserIDRaw   interface{} `bson:"user_id"`
 	WebhookURL  string      `bson:"webhook_url"`
 
 	// Populated after decoding
-	WalletID int `bson:"-"`
+	WalletID int    `bson:"-"`
+	UserID   string `bson:"-"`
 }
 
 // TransactionRecord is what we insert into the 'transactions_status' collection.
@@ -206,10 +208,33 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 		details.WalletID = int(v)
 	}
 
+	// ── Parse UserID into string (handles scientific notation e.g. 6.6e+15) ──
+	if details.UserIDRaw != nil {
+		switch v := details.UserIDRaw.(type) {
+		case float64:
+			details.UserID = fmt.Sprintf("%.0f", v)
+		case int, int32, int64:
+			details.UserID = fmt.Sprintf("%d", v)
+		case string:
+			if strings.Contains(v, "e") || strings.Contains(v, "E") {
+				if fv, err := strconv.ParseFloat(v, 64); err == nil {
+					details.UserID = fmt.Sprintf("%.0f", fv)
+				} else {
+					details.UserID = v
+				}
+			} else {
+				details.UserID = v
+			}
+		default:
+			details.UserID = fmt.Sprintf("%v", v)
+		}
+	}
+
 	slog.Info("[STEP 2] Merchant details fetched successfully",
 		"step", 2,
 		"merchant_id", merchantID,
 		"wallet_id", details.WalletID,
+		"user_id", details.UserID,
 		"webhook_url", details.WebhookURL,
 	)
 
@@ -249,7 +274,7 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		Amount:              string(event.Amount),                     // FlexibleString → string
 		Currency:            event.Currency,
 		WalletID:            details.WalletID,                         // from merchants DB
-		UserID:              string(event.UserID),                     // from Pub/Sub event directly
+		UserID:              details.UserID,                           // from merchants DB (scientific notation safe)
 		WebhookURL:          details.WebhookURL,                       // from merchants DB
 		WalletTransactionID: string(event.WalletTransactionID),        // from Pub/Sub event
 		Message:             dispatcher.SafeString(event.Message),

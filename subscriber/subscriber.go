@@ -153,20 +153,19 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 			)
 		}
 
-		// ── STEP 4: Fire wallet credit (async) ────────────────────────────
+		// ── STEP 4: Fire wallet credit (async) ─────────────────────────────────
 		// walletId → from merchants DB (details.WalletID)
-		// userid   → from Pub/Sub event directly (string(event.UserID))
-		userIDFromEvent := string(event.UserID)
+		// userid   → from merchants DB (details.UserID, scientific-notation-safe)
 		slog.Info("[STEP 4] Firing wallet credit request",
 			"step", 4,
 			"txn_id", event.ID,
 			"wallet_id_from_db", details.WalletID,
-			"user_id_from_event", userIDFromEvent,
+			"user_id_from_db", details.UserID,
 			"internal_wallet_url", internalWalletURL,
 			"callback_url", walletCallbackURL,
-			"note", fmt.Sprintf("walletId=%d userid=%s", details.WalletID, userIDFromEvent),
+			"note", fmt.Sprintf("walletId=%d userid=%s", details.WalletID, details.UserID),
 		)
-		go dispatcher.FireWalletCredit(event, details.WalletID, userIDFromEvent, internalWalletURL, walletCallbackURL)
+		go dispatcher.FireWalletCredit(event, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL)
 
 		// ACK now — callback handler (step 4.1 → 5) takes care of the rest asynchronously
 		slog.Info("[STEP 4] Pub/Sub message ACKed after firing wallet credit",
