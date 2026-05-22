@@ -84,19 +84,19 @@ func (c *Client) Publish(ctx context.Context, event CallbackEvent) {
 		return
 	}
 
-	result := c.topic.Publish(ctx, &pubsub.Message{
+	result := c.topic.Publish(context.Background(), &pubsub.Message{
 		Data: data,
 		Attributes: map[string]string{
-			"txn_id":           event.TxnID,
-			"merchant_id":      event.MerchantID,
-			"wallet_status":    event.WalletStatus,
-			"callback_status":  event.CallbackStatus,
+			"txn_id":          event.TxnID,
+			"merchant_id":     event.MerchantID,
+			"wallet_status":   event.WalletStatus,
+			"callback_status": event.CallbackStatus,
 		},
 	})
 
 	// Check result asynchronously — don't block the callback response
 	go func() {
-		msgID, err := result.Get(ctx)
+		msgID, err := result.Get(context.Background())
 		if err != nil {
 			slog.Error("[PUBLISHER] Failed to publish callback event to topic",
 				"txn_id", event.TxnID,

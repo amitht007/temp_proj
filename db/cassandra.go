@@ -78,8 +78,6 @@ func InitCassandra(ctx context.Context, secretResourceName string) error {
 		return fmt.Errorf("[CASSANDRA] failed to fetch secret: %w", err)
 	}
 
-	// Extensively log the raw secret (will be removed later)
-	slog.Info("[CASSANDRA] RETRIEVED RAW SECRET FROM GCP SM", "raw_content", string(decoded))
 
 	var secret CassandraSecret
 	if err := json.Unmarshal(decoded, &secret); err != nil {
