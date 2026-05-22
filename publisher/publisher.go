@@ -83,6 +83,10 @@ func (c *Client) Publish(ctx context.Context, event CallbackEvent) {
 		slog.Error("[PUBLISHER] Failed to marshal callback event", "txn_id", event.TxnID, "error", err)
 		return
 	}
+	slog.Info("[PUBLISHER] Publishing payload to Pub/Sub topic",
+		"txn_id", event.TxnID,
+		"payload", string(data),
+	)
 
 	result := c.topic.Publish(context.Background(), &pubsub.Message{
 		Data: data,
