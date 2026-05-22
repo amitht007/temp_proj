@@ -18,6 +18,7 @@ import (
 
 	"webhook-dispatcher/config"
 	"webhook-dispatcher/db"
+	"webhook-dispatcher/dispatcher"
 	// "github.com/jackc/pgx/v5/pgxpool" // ← re-enable for multi-tenant DB lookup
 	"webhook-dispatcher/subscriber"
 )
@@ -283,10 +284,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config) {
 					Timestamp:    record.CreatedAt.Format(time.RFC3339),
 				}
 
-				encryptPayload := cfg.Flags["encrypt_payload"]
-				encKey := cfg.Secrets["encryption_key"]
-
-				dispatchErr := dispatcher.DispatchWebhook(r.Context(), webhookPayload, record.WebhookURL, record.MerchantID, encKey, encryptPayload)
+				dispatchErr := dispatcher.DispatchWebhook(r.Context(), webhookPayload, record.WebhookURL, record.MerchantID, cfg.EncryptionKey, cfg.EncryptPayload)
 				if dispatchErr != nil {
 					slog.Error("[STEP 5] Webhook dispatch failed", "step", 5, "txn_id", record.TxnID, "error", dispatchErr)
 					// We return an error so the wallet retries the callback
