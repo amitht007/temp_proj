@@ -44,17 +44,17 @@ type TransactionRecord struct {
 	RefID               string    `bson:"ref_id"                json:"ref_id"`
 	ReferenceNo         string    `bson:"reference_no"          json:"reference_no"`
 	ConnectorCode       string    `bson:"connector_code"        json:"connector_code"`
-	PaymentHubStatus    string    `bson:"payment_hub_status"    json:"payment_hub_status"`  // "success" from event
+	PaymentHubStatus    string    `bson:"payment_hub_status"    json:"payment_hub_status"` // "success" from event
 	Amount              string    `bson:"amount"                json:"amount"`
 	Currency            string    `bson:"currency"              json:"currency"`
-	WalletID            int       `bson:"walletid"              json:"walletid"`             // from merchants DB
-	UserID              string    `bson:"userid"                json:"userid"`               // from Pub/Sub event
+	WalletID            int       `bson:"walletid"              json:"walletid"` // from merchants DB
+	UserID              string    `bson:"userid"                json:"userid"`   // from Pub/Sub event
 	WebhookURL          string    `bson:"webhook_url"           json:"webhook_url"`
 	WalletTransactionID string    `bson:"wallet_transaction_id" json:"wallet_transaction_id"` // from Pub/Sub event
 	Message             string    `bson:"message"               json:"message"`
-	RRN                 string    `bson:"rrn"                   json:"rrn"`                  // from Pub/Sub event
-	MerchantNotified    bool      `bson:"merchant_notified"     json:"merchant_notified"`    // false → true after webhook 2xx
-	CallbackStatus      string    `bson:"callback_status"       json:"callback_status"`      // "" → "200" on success callback
+	RRN                 string    `bson:"rrn"                   json:"rrn"`               // from Pub/Sub event
+	MerchantNotified    bool      `bson:"merchant_notified"     json:"merchant_notified"` // false → true after webhook 2xx
+	CallbackStatus      string    `bson:"callback_status"       json:"callback_status"`   // "" → "200" on success callback
 	CreatedAt           time.Time `bson:"created_at"            json:"created_at"`
 	UpdatedAt           time.Time `bson:"updated_at"            json:"updated_at"`
 }
@@ -270,15 +270,15 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		RefID:               event.RefID,
 		ReferenceNo:         dispatcher.SafeString(event.ReferenceNo), // from Pub/Sub event
 		ConnectorCode:       event.ConnectorCode,
-		PaymentHubStatus:    event.Status,                             // "success" from event
-		Amount:              string(event.Amount),                     // FlexibleString → string
+		PaymentHubStatus:    event.Status,         // "success" from event
+		Amount:              string(event.Amount), // FlexibleString → string
 		Currency:            event.Currency,
-		WalletID:            details.WalletID,                         // from merchants DB
-		UserID:              details.UserID,                           // from merchants DB (scientific notation safe)
-		WebhookURL:          details.WebhookURL,                       // from merchants DB
-		WalletTransactionID: string(event.WalletTransactionID),        // from Pub/Sub event
+		WalletID:            details.WalletID,                  // from merchants DB
+		UserID:              details.UserID,                    // from merchants DB (scientific notation safe)
+		WebhookURL:          details.WebhookURL,                // from merchants DB
+		WalletTransactionID: string(event.WalletTransactionID), // from Pub/Sub event
 		Message:             dispatcher.SafeString(event.Message),
-		RRN:                 dispatcher.SafeString(event.RRN),          // from Pub/Sub event
+		RRN:                 dispatcher.SafeString(event.RRN), // from Pub/Sub event
 		MerchantNotified:    false,
 		CallbackStatus:      "",
 		CreatedAt:           now,
@@ -317,13 +317,13 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 
 // WalletCallbackPayload is the body received from the wallet service on our callback URL.
 type WalletCallbackPayload struct {
-	TxnID                  string         `json:"txnid"`
-	WalletStatus           string         `json:"walletStatus"`
-	WalletStatusDesc       string         `json:"walletStatusDesc"`
-	WalletStatusCode       int            `json:"walletStatusCode"`
-	WalletTransactionID    FlexibleInt64  `json:"walletTransactionID"`
-	ApiWalletTransactionID int64          `json:"apiwalletTransactionID"`
-	UserID                 string         `json:"userid"`
+	TxnID                  string        `json:"txnid"`
+	WalletStatus           string        `json:"walletStatus"`
+	WalletStatusDesc       string        `json:"walletStatusDesc"`
+	WalletStatusCode       int           `json:"walletStatusCode"`
+	WalletTransactionID    FlexibleInt64 `json:"walletTransactionID"`
+	ApiWalletTransactionID int64         `json:"apiwalletTransactionID"`
+	UserID                 string        `json:"userid"`
 }
 
 // FlexibleInt64 handles JSON numbers that may come as string or number.
@@ -433,13 +433,14 @@ func MarkMerchantNotified(ctx context.Context, txnID string) (*TransactionRecord
 	return &record, nil
 }
 
-// MarkMerchantNotifiedSkipped sets merchant_notified="skipped_no_url" when no webhook URL is configured.
+// MarkMerchantNotifiedSkipped sets merchant_notified=true when no webhook URL is configured.
 func MarkMerchantNotifiedSkipped(ctx context.Context, txnID string, reason string) error {
 	filter := bson.M{"txn_id": txnID}
 	update := bson.M{
 		"$set": bson.M{
-			"merchant_notified": reason,
-			"updated_at":        time.Now().UTC(),
+			"merchant_notified":        true,
+			"merchant_notified_reason": reason,
+			"updated_at":               time.Now().UTC(),
 		},
 	}
 	_, err := mgo.transactions.UpdateOne(ctx, filter, update)
