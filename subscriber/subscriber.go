@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 
 	"cloud.google.com/go/pubsub"
 
@@ -51,12 +52,18 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 			"connector_code", event.ConnectorCode,
 		)
 
-		// ── 1. Basic validation ───────────────────────────────────────────
+		// ── 1. Basic validation & Status Filter ─────────────────────────────
 		if event.MerchantID == "" || event.ID == "" {
 			slog.Warn("[PUBSUB] Invalid event: missing merchant_id or txn_id",
 				"merchant_id", event.MerchantID,
 				"txn_id", event.ID,
 			)
+			msg.Ack()
+			return
+		}
+
+		if strings.ToLower(event.Status) != "success" {
+			slog.Info("[PUBSUB] Skipping event: status is not success", "txn_id", event.ID, "status", event.Status)
 			msg.Ack()
 			return
 		}
