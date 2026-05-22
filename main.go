@@ -19,6 +19,7 @@ import (
 	"webhook-dispatcher/config"
 	"webhook-dispatcher/db"
 	"webhook-dispatcher/dispatcher"
+	"webhook-dispatcher/publisher"
 	// "github.com/jackc/pgx/v5/pgxpool" // ← re-enable for multi-tenant DB lookup
 	"webhook-dispatcher/subscriber"
 )
@@ -92,12 +93,20 @@ func main() {
 		slog.Info("Cassandra initialized successfully")
 	}
 
-	// ── 5. Start heartbeat HTTP server ──────────────────────────────────
+	// ── 6. Initialize Pub/Sub Publisher ─────────────────────────────────
+	pub, err := publisher.New(ctx, cfg.GCPProjectID, cfg.PubSubPublisherTopicID)
+	if err != nil {
+		slog.Error("Failed to initialize Pub/Sub publisher", "error", err)
+		os.Exit(1)
+	}
+	defer pub.Close()
+
+	// ── 7. Start heartbeat HTTP server ─────────────────────────────────
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		startHeartbeatServer(ctx, cfg)
+		startHeartbeatServer(ctx, cfg, pub)
 	}()
 
 	// ── 6. Start the subscriber with exponential backoff ────────────────
@@ -180,10 +189,8 @@ func main() {
 	slog.Info("Graceful shutdown complete")
 }
 
-// startHeartbeatServer runs a minimal HTTP server that exposes a single
-// liveness probe endpoint dynamically configured from config.json.
-// It blocks until ctx is cancelled, then performs a clean shutdown.
-func startHeartbeatServer(ctx context.Context, cfg *config.Config) {
+// startHeartbeatServer runs a minimal HTTP server for liveness probe + callback endpoint.
+func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publisher.Client) {
 	mux := http.NewServeMux()
 
 	path := "/HbtChk"
@@ -260,6 +267,27 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config) {
 			http.Error(w, "Transaction Not Found", http.StatusNotFound)
 			return
 		}
+
+		// ── ALWAYS publish to Pub/Sub topic after every callback (success or failure) ──
+		pub.Publish(r.Context(), publisher.CallbackEvent{
+			TxnID:               record.TxnID,
+			MerchantID:          record.MerchantID,
+			RefID:               record.RefID,
+			ReferenceNo:         record.ReferenceNo,
+			ConnectorCode:       record.ConnectorCode,
+			PaymentHubStatus:    record.PaymentHubStatus,
+			Amount:              record.Amount,
+			Currency:            record.Currency,
+			WalletID:            record.WalletID,
+			UserID:              record.UserID,
+			WalletTransactionID: record.WalletTransactionID,
+			RRN:                 record.RRN,
+			CallbackStatus:      record.CallbackStatus,
+			MerchantNotified:    record.MerchantNotified,
+			WalletStatus:        payload.WalletStatus,
+			CreatedAt:           record.CreatedAt,
+			UpdatedAt:           record.UpdatedAt,
+		})
 
 		// ── STEP 5: Fire Merchant Webhook ────────────────────────────────
 		if payload.WalletStatus == "SUCCESS" || payload.WalletStatus == "COMPLETED" {

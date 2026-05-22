@@ -2,6 +2,7 @@
     "dev": {
         "gcp_project_id": "local-test-project",
         "pubsub_subscription_id": "flipkart-terminal-events-sub",
+        "pubsub_publisher_topic_id": "payment_hub_universal-uat",
         "webhook_max_concurrent": 20,
         "log_level": "debug",
         "log_format": "text",
@@ -15,6 +16,7 @@
     "stage": {
         "gcp_project_id": "isu-internal",
         "pubsub_subscription_id": "payment-terminal-events-sub",
+        "pubsub_publisher_topic_id": "payment_hub_universal-uat",
         "webhook_max_concurrent": 10,
         "log_level": "info",
         "log_format": "json",
@@ -28,6 +30,7 @@
     "uat": {
         "gcp_project_id": "mpurse-496008",
         "pubsub_subscription_id": "payment-terminal-events-uat-sub",
+        "pubsub_publisher_topic_id": "payment_hub_universal-uat",
         "webhook_max_concurrent": 10,
         "log_level": "info",
         "log_format": "json",
@@ -41,6 +44,7 @@
     "dc": {
         "gcp_project_id": "isu-internal",
         "pubsub_subscription_id": "payment-terminal-events-sub",
+        "pubsub_publisher_topic_id": "payment_hub_universal-uat",
         "webhook_max_concurrent": 20,
         "log_level": "warn",
         "log_format": "json",
@@ -54,6 +58,7 @@
     "dr": {
         "gcp_project_id": "your-project-prod",
         "pubsub_subscription_id": "payment-terminal-events-sub",
+        "pubsub_publisher_topic_id": "payment_hub_universal-uat",
         "webhook_max_concurrent": 20,
         "log_level": "warn",
         "log_format": "json",

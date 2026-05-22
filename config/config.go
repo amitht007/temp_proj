@@ -22,6 +22,7 @@ type Config struct {
 	WalletCallbackURL string
 	MongoDBSM         string
 	OnboardingDBSM    string
+	PubSubPublisherTopicID string
 
 	WebhookMaxConcurrent int
 	LogLevel             string
@@ -47,6 +48,7 @@ type envBlock struct {
 	WalletCallbackURL string `json:"wallet_callback_url"`
 	MongoDBSM         string `json:"mongo_db_sm"`
 	OnboardingDBSM    string `json:"onboarding_db_sm"`
+	PubSubPublisherTopicID string `json:"pubsub_publisher_topic_id"`
 
 	WebhookMaxConcurrent int    `json:"webhook_max_concurrent"`
 	LogLevel             string `json:"log_level"`
@@ -157,19 +159,20 @@ func LoadConfig() *Config {
 	}
 
 	return &Config{
-		AppEnv:               appEnv,
-		GCPProjectID:         block.GCPProjectID,
-		PubSubSubscriptionID: block.PubSubSubscriptionID,
-		InternalWalletURL:    block.InternalWalletURL,
-		EncryptionKey:        block.EncryptionKey,
-		EncryptPayload:       encryptPayload,
-		CassandraSS:          block.CassandraSS,
-		WalletCallbackURL:    block.WalletCallbackURL,
-		MongoDBSM:            block.MongoDBSM,
-		OnboardingDBSM:       block.OnboardingDBSM,
-		WebhookMaxConcurrent: block.WebhookMaxConcurrent,
-		LogLevel:             block.LogLevel,
-		LogFormat:            block.LogFormat,
-		Endpoints:            endpoints,
+		AppEnv:                 appEnv,
+		GCPProjectID:           block.GCPProjectID,
+		PubSubSubscriptionID:   block.PubSubSubscriptionID,
+		PubSubPublisherTopicID: block.PubSubPublisherTopicID,
+		InternalWalletURL:      block.InternalWalletURL,
+		EncryptionKey:          block.EncryptionKey,
+		EncryptPayload:         encryptPayload,
+		CassandraSS:            block.CassandraSS,
+		WalletCallbackURL:      block.WalletCallbackURL,
+		MongoDBSM:              block.MongoDBSM,
+		OnboardingDBSM:         block.OnboardingDBSM,
+		WebhookMaxConcurrent:   block.WebhookMaxConcurrent,
+		LogLevel:               block.LogLevel,
+		LogFormat:              block.LogFormat,
+		Endpoints:              endpoints,
 	}
 }

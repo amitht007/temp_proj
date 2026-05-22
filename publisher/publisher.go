@@ -1,0 +1,115 @@
+package publisher
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"cloud.google.com/go/pubsub"
+)
+
+// Client wraps a GCP Pub/Sub topic handle for publishing callback events.
+type Client struct {
+	topic *pubsub.Topic
+}
+
+// New creates and returns a Publisher Client for the given topic.
+// Call Close() when the service shuts down.
+func New(ctx context.Context, gcpProjectID string, topicID string) (*Client, error) {
+	if topicID == "" {
+		slog.Warn("[PUBLISHER] pubsub_publisher_topic_id is empty — publishing disabled")
+		return &Client{topic: nil}, nil
+	}
+
+	psClient, err := pubsub.NewClient(ctx, gcpProjectID)
+	if err != nil {
+		return nil, fmt.Errorf("publisher.New: failed to create pubsub client: %w", err)
+	}
+
+	topic := psClient.Topic(topicID)
+	// Tune for low-latency individual publishes (not bulk)
+	topic.PublishSettings.CountThreshold = 1
+	topic.PublishSettings.DelayThreshold = 10 * time.Millisecond
+
+	slog.Info("[PUBLISHER] Pub/Sub publisher initialized", "project_id", gcpProjectID, "topic_id", topicID)
+	return &Client{topic: topic}, nil
+}
+
+// Close stops the topic and flushes any pending messages.
+func (c *Client) Close() {
+	if c.topic != nil {
+		c.topic.Stop()
+	}
+}
+
+// CallbackEvent is the payload published to the output topic after every wallet callback.
+// It mirrors the full transaction state so downstream consumers have everything they need.
+type CallbackEvent struct {
+	TxnID               string    `json:"txn_id"`
+	MerchantID          string    `json:"merchant_id"`
+	RefID               string    `json:"ref_id"`
+	ReferenceNo         string    `json:"reference_no"`
+	ConnectorCode       string    `json:"connector_code"`
+	PaymentHubStatus    string    `json:"payment_hub_status"`
+	Amount              string    `json:"amount"`
+	Currency            string    `json:"currency"`
+	WalletID            int       `json:"wallet_id"`
+	UserID              string    `json:"user_id"`
+	WalletTransactionID string    `json:"wallet_transaction_id"`
+	RRN                 string    `json:"rrn"`
+	CallbackStatus      string    `json:"callback_status"`   // "200" or "non_200"
+	MerchantNotified    bool      `json:"merchant_notified"` // true once webhook 2xx received
+	WalletStatus        string    `json:"wallet_status"`     // raw wallet status: SUCCESS / FAILED
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
+	PublishedAt         string    `json:"published_at"`
+}
+
+// Publish serialises and publishes a CallbackEvent to the configured Pub/Sub topic.
+// It is safe to call even when the publisher was initialised with an empty topic (no-op).
+// This call is non-blocking — the result is checked asynchronously via Get().
+func (c *Client) Publish(ctx context.Context, event CallbackEvent) {
+	if c.topic == nil {
+		slog.Warn("[PUBLISHER] Topic not configured, skipping publish", "txn_id", event.TxnID)
+		return
+	}
+
+	event.PublishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+
+	data, err := json.Marshal(event)
+	if err != nil {
+		slog.Error("[PUBLISHER] Failed to marshal callback event", "txn_id", event.TxnID, "error", err)
+		return
+	}
+
+	result := c.topic.Publish(ctx, &pubsub.Message{
+		Data: data,
+		Attributes: map[string]string{
+			"txn_id":           event.TxnID,
+			"merchant_id":      event.MerchantID,
+			"wallet_status":    event.WalletStatus,
+			"callback_status":  event.CallbackStatus,
+		},
+	})
+
+	// Check result asynchronously — don't block the callback response
+	go func() {
+		msgID, err := result.Get(ctx)
+		if err != nil {
+			slog.Error("[PUBLISHER] Failed to publish callback event to topic",
+				"txn_id", event.TxnID,
+				"wallet_status", event.WalletStatus,
+				"error", err,
+			)
+			return
+		}
+		slog.Info("[PUBLISHER] Callback event published successfully",
+			"txn_id", event.TxnID,
+			"wallet_status", event.WalletStatus,
+			"callback_status", event.CallbackStatus,
+			"msg_id", msgID,
+		)
+	}()
+}
