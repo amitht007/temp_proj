@@ -39,7 +39,8 @@ func StartWalletSub(ctx context.Context, client *pubsub.Client, subID string, ma
 			return
 		}
 
-		if strings.ToLower(event.Status) != "success" {
+		s := strings.ToLower(event.Status)
+		if s != "success" && s != "failure" && s != "failed" {
 			msg.Ack()
 			return
 		}
@@ -116,7 +117,8 @@ func StartMerchantSub(ctx context.Context, client *pubsub.Client, subID string, 
 			return
 		}
 
-		if strings.ToLower(event.Status) != "success" {
+		ms := strings.ToLower(event.Status)
+		if ms != "success" && ms != "failure" && ms != "failed" {
 			msg.Ack()
 			return
 		}
@@ -157,8 +159,12 @@ func StartMerchantSub(ctx context.Context, client *pubsub.Client, subID string, 
 			return
 		}
 
+		evtName := "payment.success"
+		if strings.ToLower(event.Status) != "success" {
+			evtName = "payment.failure"
+		}
 		webhookPayload := dispatcher.WebhookPayload{
-			Event:        "payment.success",
+			Event:        evtName,
 			TxnID:        event.ID,
 			OrderID:      event.RefID,
 			Status:       event.Status,
