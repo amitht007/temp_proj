@@ -3,6 +3,7 @@ package subscriber
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -121,7 +122,7 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 				msg.Nack()
 				return
 			}
-			if existing != nil && existing.CallbackStatus == "200" && existing.MerchantNotified == true {
+			if existing != nil && existing.CallbackStatus == "200" && existing.MerchantNotified {
 				slog.Info("[STEP 3] Transaction fully processed (callback=200, notified=true). ACKing.",
 					"step", 3,
 					"txn_id", event.ID,
@@ -129,24 +130,22 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 				msg.Ack()
 				return
 			}
+
+			callbackStatus := "unknown"
+			if existing != nil {
+				callbackStatus = existing.CallbackStatus
+			}
+			merchantNotified := false
+			if existing != nil {
+				merchantNotified = existing.MerchantNotified
+			}
 			slog.Info("[STEP 3] Transaction exists but not fully done — retrying wallet credit",
 				"step", 3,
 				"txn_id", event.ID,
-				"callback_status", func() string {
-					if existing != nil {
-						return existing.CallbackStatus
-					}
-					return "unknown"
-				}(),
-				"merchant_notified", func() bool {
-					if existing != nil {
-						return existing.MerchantNotified
-					}
-					return false
-				}(),
+				"callback_status", callbackStatus,
+				"merchant_notified", merchantNotified,
 			)
 		} else {
-			// First time: log the raw message with is_first=1
 			slog.Info("[STEP 3] First time seeing this transaction",
 				"step", 3,
 				"txn_id", event.ID,
@@ -158,8 +157,6 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 		// walletId → from merchants DB (details.WalletID)
 		// userid   → from Pub/Sub event directly (string(event.UserID))
 		userIDFromEvent := string(event.UserID)
-		curlPreview := "curl -X POST '" + internalWalletURL + "' (walletId=" +
-			strings.TrimSpace(fmt.SprintWalletID(details.WalletID)) + " userid=" + userIDFromEvent + ")"
 		slog.Info("[STEP 4] Firing wallet credit request",
 			"step", 4,
 			"txn_id", event.ID,
@@ -167,7 +164,7 @@ func Start(ctx context.Context, client *pubsub.Client, subID string, maxConcurre
 			"user_id_from_event", userIDFromEvent,
 			"internal_wallet_url", internalWalletURL,
 			"callback_url", walletCallbackURL,
-			"preview", curlPreview,
+			"note", fmt.Sprintf("walletId=%d userid=%s", details.WalletID, userIDFromEvent),
 		)
 		go dispatcher.FireWalletCredit(event, details.WalletID, userIDFromEvent, internalWalletURL, walletCallbackURL)
 
