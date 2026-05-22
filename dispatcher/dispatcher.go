@@ -185,10 +185,10 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 	if err != nil {
 		// Covers timeouts, DNS failures, and all network errors.
 		slog.Error("webhook delivery failed",
-			"merchant_id", event.MerchantID,
-			"txn_id", event.ID,
-			"order_id", event.RefID,
-			"status", event.Status,
+			"merchant_id", merchantID,
+			"txn_id", plaintextPayload.TxnID,
+			"order_id", plaintextPayload.OrderID,
+			"status", plaintextPayload.Status,
 			"webhook_domain", domain,
 			"result", "failed",
 			"duration_ms", durationMS,
@@ -207,10 +207,10 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 	// ── 6. Evaluate HTTP status ──────────────────────────────────────────
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		slog.Info("webhook delivered",
-			"merchant_id", event.MerchantID,
-			"txn_id", event.ID,
-			"order_id", event.RefID,
-			"status", event.Status,
+			"merchant_id", merchantID,
+			"txn_id", plaintextPayload.TxnID,
+			"order_id", plaintextPayload.OrderID,
+			"status", plaintextPayload.Status,
 			"webhook_domain", domain,
 			"http_status", resp.StatusCode,
 			"result", "delivered",
@@ -221,10 +221,10 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 
 	// Non-2xx → treat as a delivery failure so the caller can NACK.
 	slog.Error("merchant returned non-2xx",
-		"merchant_id", event.MerchantID,
-		"txn_id", event.ID,
-		"order_id", event.RefID,
-		"status", event.Status,
+		"merchant_id", merchantID,
+		"txn_id", plaintextPayload.TxnID,
+		"order_id", plaintextPayload.OrderID,
+		"status", plaintextPayload.Status,
 		"webhook_domain", domain,
 		"http_status", resp.StatusCode,
 		"result", "failed",
