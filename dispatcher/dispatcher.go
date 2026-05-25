@@ -40,7 +40,7 @@ func (fs *FlexibleString) UnmarshalJSON(b []byte) error {
 		*fs = ""
 		return nil
 	}
-	
+
 	var rawStr string
 	if b[0] == '"' {
 		if err := json.Unmarshal(b, &rawStr); err != nil {
@@ -131,6 +131,7 @@ type EncryptedPayload struct {
 	RequestData string `json:"RequestData"`
 }
 
+// send request to the merchant webhook for notification
 // DispatchWebhook maps event → WebhookPayload, conditionally encrypts it, and POSTs it.
 func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webhookURL string, merchantID string, encryptionKey string, encryptPayload bool) error {
 	start := time.Now()
@@ -190,19 +191,19 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	// Set business logic identifiers
-	req.Header.Set("transactionid", plaintextPayload.TxnID)
-	req.Header.Set("orderId", plaintextPayload.OrderID)
-	req.Header.Set("merchantId", merchantID)
-	req.Header.Set("authcTxnId", plaintextPayload.TxnID)
+	// // Set business logic identifiers
+	// req.Header.Set("transactionid", plaintextPayload.TxnID)
+	// req.Header.Set("orderId", plaintextPayload.OrderID)
+	// req.Header.Set("merchantId", merchantID)
+	// req.Header.Set("authcTxnId", plaintextPayload.TxnID)
 
-	// ── 5. Execute the request ───────────────────────────────────────────
-	
+	// // ── 5. Execute the request ───────────────────────────────────────────
+
 	// Log the cURL format for debugging our dispatch to the merchant
 	curlCmd := fmt.Sprintf("curl -X POST '%s' -H 'Content-Type: application/json' -H 'Accept: application/json' -H 'transactionid: %s' -H 'orderId: %s' -H 'merchantId: %s' -H 'authcTxnId: %s' -d '%s'",
 		webhookURL, plaintextPayload.TxnID, plaintextPayload.OrderID, merchantID, plaintextPayload.TxnID, string(body))
 	slog.Info("[STEP 5] Firing webhook to merchant cURL", "step", 5, "txn_id", plaintextPayload.TxnID, "curl", curlCmd)
-	
+
 	resp, err := httpClient.Do(req)
 	durationMS := time.Since(start).Milliseconds()
 
@@ -267,6 +268,101 @@ func parseDomain(rawURL string) string {
 	return u.Host
 }
 
+// ── Fee Management Logic ──────────────────────────────────────────────
+
+type FeeMgmtRequest struct {
+	TxnID       string  `json:"txn_id"`
+	Amount      float64 `json:"amount"`
+	MID         string  `json:"mid"`
+	Category    string  `json:"category"`
+	ProgramName string  `json:"program_name"`
+	AdminName   string  `json:"admin_name"`
+	Status      string  `json:"status"`
+	TxnType     string  `json:"txn_type"`
+}
+
+type FeeMgmtResponse struct {
+	Status        string  `json:"status"`
+	StatusDesc    string  `json:"statusDesc"`
+	Fees          float64 `json:"fees"`
+	FeesOperation string  `json:"operation"`
+}
+
+// SEND REQUEST TO THE FEE MGMT FOR TOTAL FEES
+// ApplyFee calls the fee_mgmt API to calculate the final amount to credit the wallet.
+func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, merchantID, txnID, connectorCode string) (float64, error) {
+	if feeMgmtURL == "" {
+		// If fee URL is empty, just skip and return the original amount safely.
+		return originalAmount, nil
+	}
+
+	reqPayload := FeeMgmtRequest{
+		TxnID:       txnID,
+		Amount:      originalAmount,
+		MID:         merchantID,
+		Category:    "UPI",
+		ProgramName: connectorCode,
+		AdminName:   "mpurse_admin",
+		Status:      "SUCCESS",
+		TxnType:     "QR",
+	}
+
+	body, err := json.Marshal(reqPayload)
+	if err != nil {
+		return 0, fmt.Errorf("marshal fee req failed: %w", err)
+	}
+
+	slog.Info("[FEE] Calling fee_mgmt API", "txn_id", txnID, "merchant_id", merchantID, "amount", originalAmount)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, feeMgmtURL, bytes.NewReader(body))
+	if err != nil {
+		return 0, fmt.Errorf("build fee req failed: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("fee api request failed: %w", err)
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("fee api returned non-200 status: %d", resp.StatusCode)
+	}
+
+	var feeResp FeeMgmtResponse
+	if err := json.NewDecoder(resp.Body).Decode(&feeResp); err != nil {
+		return 0, fmt.Errorf("failed to decode fee response: %w", err)
+	}
+
+	if feeResp.Status != "SUCCESS" {
+		return 0, fmt.Errorf("fee api returned failed business status: %s - %s", feeResp.Status, feeResp.StatusDesc)
+	}
+
+	slog.Info("[FEE] Received fee breakdown", "txn_id", txnID, "fees", feeResp.Fees, "operation", feeResp.FeesOperation)
+
+	finalAmount := originalAmount
+	operation := strings.ToLower(feeResp.FeesOperation)
+
+	if operation == "credit" {
+		finalAmount = originalAmount + feeResp.Fees
+	} else if operation == "debit" {
+		finalAmount = originalAmount - feeResp.Fees
+	} else {
+		// Unknown operation — default to original or throw an error?
+		// We'll log a warning and return original if it doesn't match exactly.
+		slog.Warn("[FEE] Unknown fee operation, skipping fee logic", "txn_id", txnID, "operation", feeResp.FeesOperation)
+	}
+
+	slog.Info("[FEE] Final amount calculated", "txn_id", txnID, "original", originalAmount, "final", finalAmount)
+
+	return finalAmount, nil
+}
+
+// SEND REQUEST TO WALLET FOR CREDIT
 // ── Wallet Credit Structures & Logic ────────────────────────────────────
 
 type WalletCreditRequest struct {
@@ -295,13 +391,11 @@ type WalletCreditResponse struct {
 // FireWalletCredit makes a synchronous HTTP POST request to credit the wallet.
 // Returns an error if the HTTP request fails or the wallet returns non-200,
 // so the caller can NACK the Pub/Sub message for retry.
-func FireWalletCredit(ctx context.Context, event PaymentEvent, walletID int, userID string, internalWalletURL string, callbackURL string) error {
-	var amt float64
-	fmt.Sscanf(string(event.Amount), "%f", &amt)
+func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, walletID int, userID string, internalWalletURL string, callbackURL string) error {
 
 	reqPayload := WalletCreditRequest{
 		WalletID:          walletID,
-		Amount:            amt,
+		Amount:            amount,
 		ApiWalletID:       0,
 		TxnID:             event.ID,
 		IsSL:              true,

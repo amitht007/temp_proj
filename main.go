@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/rand"
@@ -14,13 +16,13 @@ import (
 	"syscall"
 	"time"
 
-	"cloud.google.com/go/pubsub"
-
 	"webhook-dispatcher/config"
 	"webhook-dispatcher/db"
 	"webhook-dispatcher/dispatcher"
 	"webhook-dispatcher/publisher"
 	"webhook-dispatcher/subscriber"
+
+	"cloud.google.com/go/pubsub"
 )
 
 func main() {
@@ -113,7 +115,7 @@ func main() {
 	go func() {
 		defer wg.Done()
 		startSubscriberWithBackoff(ctx, cfg, "wallet", func(c *pubsub.Client) error {
-			return subscriber.StartWalletSub(ctx, c, cfg.PubSubWalletSubID, cfg.WebhookMaxConcurrent, cfg.InternalWalletURL, cfg.WalletCallbackURL)
+			return subscriber.StartWalletSub(ctx, c, cfg.PubSubWalletSubID, cfg.WebhookMaxConcurrent, cfg.InternalWalletURL, cfg.WalletCallbackURL, cfg.FeeMgmtURL)
 		})
 	}()
 
@@ -124,13 +126,6 @@ func main() {
 		startSubscriberWithBackoff(ctx, cfg, "merchant", func(c *pubsub.Client) error {
 			return subscriber.StartMerchantSub(ctx, c, cfg.PubSubMerchantSubID, cfg.WebhookMaxConcurrent, cfg.EncryptionKey, cfg.EncryptPayload)
 		})
-	}()
-
-	// ── 8. Start the Reconciliation Sweeper ─────────────────────────────────
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		startReconciliationSweeper(ctx, cfg)
 	}()
 
 	slog.Info("Service is up and running. Awaiting messages...")
@@ -207,91 +202,14 @@ func startSubscriberWithBackoff(ctx context.Context, cfg *config.Config, name st
 	}
 }
 
-// startReconciliationSweeper runs a periodic sweep for transactions where the wallet
-// never posted a callback (callback_status == ""). On finding any, it re-fires
-// the wallet credit request. Safe to run across multiple pods because the wallet
-// service performs its own idempotency checks.
-func startReconciliationSweeper(ctx context.Context, cfg *config.Config) {
-	const (
-		sweepInterval = 5 * time.Minute // how often to sweep
-		staleAfter    = 5 * time.Minute // how old a no-callback txn must be before re-fire
-		maxPerSweep   = 100             // cap re-fires per cycle to avoid wallet overload
-	)
-
-	ticker := time.NewTicker(sweepInterval)
-	defer ticker.Stop()
-
-	slog.Info("[SWEEPER] Reconciliation sweeper started",
-		"interval", sweepInterval,
-		"stale_after", staleAfter,
-		"max_per_sweep", maxPerSweep,
-	)
-
-	for {
-		select {
-		case <-ctx.Done():
-			slog.Info("[SWEEPER] Reconciliation sweeper stopping")
-			return
-		case <-ticker.C:
-			runReconciliationSweep(ctx, cfg, staleAfter, maxPerSweep)
-		}
-	}
+type PushMessage struct {
+	Data      string `json:"data"`
+	MessageID string `json:"messageId"`
 }
 
-// runReconciliationSweep is a single sweep cycle — called by the ticker above.
-func runReconciliationSweep(ctx context.Context, cfg *config.Config, staleAfter time.Duration, limit int) {
-	slog.Info("[SWEEPER] Sweep cycle starting")
-
-	queryCtx, queryCancel := context.WithTimeout(ctx, 15*time.Second)
-	defer queryCancel()
-
-	records, err := db.FindStuckTransactions(queryCtx, staleAfter, limit)
-	if err != nil {
-		slog.Error("[SWEEPER] Failed to query stuck transactions", "error", err)
-		return
-	}
-
-	if len(records) == 0 {
-		slog.Info("[SWEEPER] No stuck transactions found")
-		return
-	}
-
-	slog.Warn("[SWEEPER] Found stuck transactions — re-firing wallet credits",
-		"count", len(records),
-	)
-
-	for _, record := range records {
-		// Reconstruct the minimal PaymentEvent needed by FireWalletCredit.
-		// All fields are sourced from the TransactionRecord saved during SaveTransaction.
-		event := dispatcher.PaymentEvent{
-			ID:            record.TxnID,
-			MerchantID:    record.MerchantID,
-			Amount:        dispatcher.FlexibleString(record.Amount),
-			Currency:      record.Currency,
-			Status:        record.PaymentHubStatus,
-			RefID:         record.RefID,
-			ConnectorCode: record.ConnectorCode,
-		}
-
-		slog.Warn("[SWEEPER] Re-firing wallet credit",
-			"txn_id", record.TxnID,
-			"merchant_id", record.MerchantID,
-			"wallet_id", record.WalletID,
-			"age", time.Since(record.CreatedAt).Round(time.Second),
-		)
-
-		if err := db.MarkRetryAttempt(ctx, record.TxnID); err != nil {
-			slog.Error("[SWEEPER] Failed to mark retry attempt in DB", "txn_id", record.TxnID, "error", err)
-		}
-
-		fireCtx, fireCancel := context.WithTimeout(ctx, 10*time.Second)
-		if err := dispatcher.FireWalletCredit(fireCtx, event, record.WalletID, record.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL); err != nil {
-			slog.Error("[SWEEPER] Re-fire failed", "txn_id", record.TxnID, "error", err)
-		} else {
-			slog.Info("[SWEEPER] Re-fire succeeded — wallet will call back", "txn_id", record.TxnID)
-		}
-		fireCancel()
-	}
+type PushPayload struct {
+	Message      PushMessage `json:"message"`
+	Subscription string      `json:"subscription"`
 }
 
 // startHeartbeatServer runs a minimal HTTP server for liveness probe + callback endpoint.
@@ -317,6 +235,227 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	// ── 1. Push Handler: Wallet Credit ──
+	pushWalletPath := "/api/push/wallet"
+	pushWalletMethod := http.MethodPost
+	if ep, ok := cfg.Endpoints["push_wallet"]; ok {
+		if ep.Path != "" {
+			pushWalletPath = ep.Path
+		}
+		if ep.Method != "" {
+			pushWalletMethod = strings.ToUpper(ep.Method)
+		}
+	}
+
+	mux.HandleFunc(pushWalletPath, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != pushWalletMethod {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var payload PushPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			slog.Error("[WALLET PUSH] Failed to decode push payload", "error", err)
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+
+		// Decode base64 data
+		data, err := base64.StdEncoding.DecodeString(payload.Message.Data)
+		if err != nil {
+			slog.Error("[WALLET PUSH] Failed to decode base64 data", "error", err)
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+
+		var msgPayload struct {
+			Message dispatcher.PaymentEvent `json:"message"`
+			Key     string                  `json:"key"`
+		}
+		if err := json.Unmarshal(data, &msgPayload); err != nil {
+			slog.Error("[WALLET PUSH] Failed to unmarshal message JSON", "error", err)
+			// Return 200 so Pub/Sub drops malformed messages instead of infinite retry
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		event := msgPayload.Message
+		if event.MerchantID == "" || event.ID == "" {
+			slog.Warn("[WALLET PUSH] Invalid event", "merchant_id", event.MerchantID, "txn_id", event.ID)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		s := strings.ToLower(event.Status)
+		if s != "success" && s != "failure" && s != "failed" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		slog.Info("[WALLET PUSH] Processing event", "txn_id", event.ID, "status", event.Status)
+
+		dbCtx, dbCancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer dbCancel()
+
+		details, err := db.FetchMerchantDetails(dbCtx, event.MerchantID)
+		if err != nil {
+			slog.Error("[WALLET PUSH] Failed to fetch merchant details", "txn_id", event.ID, "error", err)
+			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+
+		isNew, err := db.SaveTransaction(dbCtx, event, details)
+		if err != nil {
+			slog.Error("[WALLET PUSH] Failed to save transaction", "txn_id", event.ID, "error", err)
+			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+
+		if !isNew {
+			existing, fetchErr := db.GetTransaction(r.Context(), event.ID)
+			if fetchErr != nil {
+				http.Error(w, "Internal Error", http.StatusInternalServerError)
+				return
+			}
+			if existing != nil && existing.CallbackStatus == "200" {
+				slog.Info("[WALLET PUSH] Transaction fully processed by wallet. ACKing.", "txn_id", event.ID)
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+		}
+
+		var originalAmt float64
+		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
+
+		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
+		finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
+		feeCancel()
+		if err != nil {
+			slog.Error("[WALLET PUSH] Fee calculation failed", "txn_id", event.ID, "error", err)
+			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+
+		if err := dispatcher.FireWalletCredit(r.Context(), event, finalAmount, details.WalletID, details.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL); err != nil {
+			slog.Error("[WALLET PUSH] Wallet credit request failed", "txn_id", event.ID, "error", err)
+			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// ── 2. Push Handler: Merchant Notify ──
+	pushMerchantPath := "/api/push/merchant"
+	pushMerchantMethod := http.MethodPost
+	if ep, ok := cfg.Endpoints["push_merchant"]; ok {
+		if ep.Path != "" {
+			pushMerchantPath = ep.Path
+		}
+		if ep.Method != "" {
+			pushMerchantMethod = strings.ToUpper(ep.Method)
+		}
+	}
+
+	mux.HandleFunc(pushMerchantPath, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != pushMerchantMethod {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var payload PushPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			slog.Error("[MERCHANT PUSH] Failed to decode push payload", "error", err)
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+
+		data, err := base64.StdEncoding.DecodeString(payload.Message.Data)
+		if err != nil {
+			slog.Error("[MERCHANT PUSH] Failed to decode base64 data", "error", err)
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+
+		var msgPayload struct {
+			Message dispatcher.PaymentEvent `json:"message"`
+			Key     string                  `json:"key"`
+		}
+		if err := json.Unmarshal(data, &msgPayload); err != nil {
+			slog.Error("[MERCHANT PUSH] Failed to unmarshal message JSON", "error", err)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		event := msgPayload.Message
+		if event.MerchantID == "" || event.ID == "" {
+			slog.Warn("[MERCHANT PUSH] Invalid event", "merchant_id", event.MerchantID, "txn_id", event.ID)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		ms := strings.ToLower(event.Status)
+		if ms != "success" && ms != "failure" && ms != "failed" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		mdbCtx, mdbCancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer mdbCancel()
+
+		details, err := db.FetchMerchantDetails(mdbCtx, event.MerchantID)
+		if err != nil {
+			slog.Error("[MERCHANT PUSH] Failed to fetch merchant details", "txn_id", event.ID, "error", err)
+			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+
+		isNew, err := db.SaveTransaction(mdbCtx, event, details)
+		if err != nil {
+			slog.Error("[MERCHANT PUSH] Failed to save transaction", "txn_id", event.ID, "error", err)
+			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+
+		if !isNew {
+			existing, fetchErr := db.GetTransaction(r.Context(), event.ID)
+			if fetchErr != nil {
+				http.Error(w, "Internal Error", http.StatusInternalServerError)
+				return
+			}
+			if existing != nil && existing.MerchantNotified {
+				slog.Info("[MERCHANT PUSH] Merchant already notified. ACKing.", "txn_id", event.ID)
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+		}
+
+		slog.Info("[MERCHANT PUSH] Firing merchant notification", "txn_id", event.ID, "webhook_url", details.WebhookURL)
+
+		dispatchCtx, dispatchCancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer dispatchCancel()
+
+		wbPayload := dispatcher.WebhookPayload{
+			TxnID:   event.ID,
+			OrderID: event.RefID,
+			Status:  event.Status,
+		}
+
+		if err := dispatcher.DispatchWebhook(dispatchCtx, wbPayload, details.WebhookURL, event.MerchantID, cfg.EncryptionKey, cfg.EncryptPayload); err != nil {
+			slog.Error("[MERCHANT PUSH] Webhook dispatch failed", "txn_id", event.ID, "error", err)
+			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+
+		// if err := db.UpdateMerchantNotified(r.Context(), event.ID, true); err != nil {
+		// 	slog.Error("[MERCHANT PUSH] Failed to update merchant_notified status", "txn_id", event.ID, "error", err)
+		// 	http.Error(w, "Internal Error", http.StatusInternalServerError)
+		// 	return
+		// }
+
+		w.WriteHeader(http.StatusOK)
 	})
 
 	cbPath := "/mpurse/webhook-dispatcher/api/callback"

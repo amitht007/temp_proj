@@ -17,6 +17,7 @@ type Config struct {
 	PubSubWalletSubID      string
 
 	InternalWalletURL string
+	FeeMgmtURL        string
 	EncryptionKey     string
 	EncryptPayload    bool
 	CassandraSS       string
@@ -45,6 +46,7 @@ type envBlock struct {
 	PubSubWalletSubID      string `yaml:"pubsub_wallet_sub_id"`
 
 	InternalWalletURL      string `yaml:"internal_wallet_url"`
+	FeeMgmtURL             string `yaml:"fee_mgmt_url"`
 	EncryptionKey          string `yaml:"encryption_key"`
 	CassandraSS            string `yaml:"cassandra_ss"`
 	WalletCallbackURL      string `yaml:"wallet_callback_url"`
@@ -170,6 +172,7 @@ func LoadConfig() *Config {
 		PubSubWalletSubID:      block.PubSubWalletSubID,
 		PubSubPublisherTopicID: block.PubSubPublisherTopicID,
 		InternalWalletURL:      block.InternalWalletURL,
+		FeeMgmtURL:             block.FeeMgmtURL,
 		EncryptionKey:          block.EncryptionKey,
 		EncryptPayload:         encryptPayload,
 		CassandraSS:            block.CassandraSS,

@@ -3,6 +3,7 @@ package subscriber
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -13,8 +14,8 @@ import (
 	"webhook-dispatcher/dispatcher"
 )
 
-// StartWalletSub listens for incoming Pub/Sub messages and fires wallet credit requests asynchronously.
-func StartWalletSub(ctx context.Context, client *pubsub.Client, subID string, maxConcurrent int, internalWalletURL string, walletCallbackURL string) error {
+// StartWalletSub listens for incoming Pub/Sub messages and fires the wallet credit API synchronously.
+func StartWalletSub(ctx context.Context, client *pubsub.Client, subID string, maxConcurrent int, internalWalletURL, walletCallbackURL, feeMgmtURL string) error {
 	sub := client.Subscription(subID)
 	sub.ReceiveSettings.MaxOutstandingMessages = maxConcurrent
 
@@ -87,7 +88,20 @@ func StartWalletSub(ctx context.Context, client *pubsub.Client, subID string, ma
 			"wallet_id", details.WalletID,
 			"user_id", details.UserID,
 		)
-		if err := dispatcher.FireWalletCredit(ctx, event, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL); err != nil {
+
+		var originalAmt float64
+		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
+
+		feeCtx, feeCancel := context.WithTimeout(ctx, 10*time.Second)
+		finalAmount, err := dispatcher.ApplyFee(feeCtx, feeMgmtURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
+		feeCancel()
+		if err != nil {
+			slog.Error("[WALLET SUB] Fee calculation failed, NACKing for retry", "txn_id", event.ID, "error", err)
+			msg.Nack()
+			return
+		}
+
+		if err := dispatcher.FireWalletCredit(ctx, event, finalAmount, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL); err != nil {
 			slog.Error("[WALLET SUB] Wallet credit request failed, NACKing for retry", "txn_id", event.ID, "error", err)
 			msg.Nack()
 			return

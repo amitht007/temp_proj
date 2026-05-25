@@ -64,9 +64,8 @@ type TransactionRecord struct {
 	SurchargeF          float64   `bson:"surcharge_f"           json:"surcharge_f"`
 	SurchargeGstF       float64   `bson:"surcharge_gst_f"       json:"surcharge_gst_f"`
 	RefundAmountF       float64   `bson:"refund_amount_f"       json:"refund_amount_f"`
-	CreatedAt           time.Time  `bson:"created_at"            json:"created_at"`
-	UpdatedAt           time.Time  `bson:"updated_at"            json:"updated_at"`
-	LastRetryAt         *time.Time `bson:"last_retry_at"         json:"last_retry_at,omitempty"` // set by sweeper on each re-fire attempt
+	CreatedAt           time.Time `bson:"created_at"            json:"created_at"`
+	UpdatedAt           time.Time `bson:"updated_at"            json:"updated_at"`
 }
 
 // ── DB Client ─────────────────────────────────────────────────────────────────
@@ -447,55 +446,6 @@ func MarkMerchantNotifiedSkipped(ctx context.Context, txnID string, reason strin
 	_, err := mgo.transactions.UpdateOne(ctx, filter, update)
 	if err != nil {
 		return fmt.Errorf("db: MarkMerchantNotifiedSkipped failed for txn_id=%s: %w", txnID, err)
-	}
-	return nil
-}
-
-// FindStuckTransactions returns transactions where the wallet never posted a callback.
-// "Stuck" means: callback_status is still "" and the record is older than olderThan.
-// Results are capped at limit to avoid overwhelming the wallet service on a single sweep.
-func FindStuckTransactions(ctx context.Context, olderThan time.Duration, limit int) ([]TransactionRecord, error) {
-	if mgo == nil {
-		return nil, nil // DB not initialised — skip silently
-	}
-
-	cutoff := time.Now().UTC().Add(-olderThan)
-	filter := bson.M{
-		"callback_status": "",
-		"created_at":      bson.M{"$lt": cutoff},
-	}
-	opts := options.Find().
-		SetLimit(int64(limit)).
-		SetSort(bson.D{{Key: "created_at", Value: 1}}) // oldest first
-
-	cursor, err := mgo.transactions.Find(ctx, filter, opts)
-	if err != nil {
-		return nil, fmt.Errorf("db: FindStuckTransactions query failed: %w", err)
-	}
-	defer cursor.Close(ctx)
-
-	var records []TransactionRecord
-	if err := cursor.All(ctx, &records); err != nil {
-		return nil, fmt.Errorf("db: FindStuckTransactions decode failed: %w", err)
-	}
-	return records, nil
-}
-
-// MarkRetryAttempt updates the last_retry_at timestamp for a transaction.
-func MarkRetryAttempt(ctx context.Context, txnID string) error {
-	if mgo == nil {
-		return nil
-	}
-	filter := bson.M{"txn_id": txnID}
-	update := bson.M{
-		"$set": bson.M{
-			"last_retry_at": time.Now().UTC(),
-			"updated_at":    time.Now().UTC(),
-		},
-	}
-	_, err := mgo.transactions.UpdateOne(ctx, filter, update)
-	if err != nil {
-		return fmt.Errorf("db: MarkRetryAttempt failed for txn_id=%s: %w", txnID, err)
 	}
 	return nil
 }
