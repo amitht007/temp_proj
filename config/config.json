@@ -55,7 +55,7 @@
         "mongo_db_sm": "",
         "onboarding_db_sm": "",
         "encryption_key": "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
-        "internal_wallet_url": "hthttps://services-uat-mpurse.txninfra.com/mpurse/wallet2/doCredit",
+        "internal_wallet_url": "hthttps://services-mpurse.txninfra.com/mpurse/wallet2/doCredit",
         "cassandra_ss": "",
         "wallet_callback_url": "https://api-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
     },

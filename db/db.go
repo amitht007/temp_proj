@@ -64,8 +64,9 @@ type TransactionRecord struct {
 	SurchargeF          float64   `bson:"surcharge_f"           json:"surcharge_f"`
 	SurchargeGstF       float64   `bson:"surcharge_gst_f"       json:"surcharge_gst_f"`
 	RefundAmountF       float64   `bson:"refund_amount_f"       json:"refund_amount_f"`
-	CreatedAt           time.Time `bson:"created_at"            json:"created_at"`
-	UpdatedAt           time.Time `bson:"updated_at"            json:"updated_at"`
+	CreatedAt           time.Time  `bson:"created_at"            json:"created_at"`
+	UpdatedAt           time.Time  `bson:"updated_at"            json:"updated_at"`
+	LastRetryAt         *time.Time `bson:"last_retry_at"         json:"last_retry_at,omitempty"` // set by sweeper on each re-fire attempt
 }
 
 // ── DB Client ─────────────────────────────────────────────────────────────────
@@ -478,4 +479,23 @@ func FindStuckTransactions(ctx context.Context, olderThan time.Duration, limit i
 		return nil, fmt.Errorf("db: FindStuckTransactions decode failed: %w", err)
 	}
 	return records, nil
+}
+
+// MarkRetryAttempt updates the last_retry_at timestamp for a transaction.
+func MarkRetryAttempt(ctx context.Context, txnID string) error {
+	if mgo == nil {
+		return nil
+	}
+	filter := bson.M{"txn_id": txnID}
+	update := bson.M{
+		"$set": bson.M{
+			"last_retry_at": time.Now().UTC(),
+			"updated_at":    time.Now().UTC(),
+		},
+	}
+	_, err := mgo.transactions.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return fmt.Errorf("db: MarkRetryAttempt failed for txn_id=%s: %w", txnID, err)
+	}
+	return nil
 }

@@ -280,6 +280,10 @@ func runReconciliationSweep(ctx context.Context, cfg *config.Config, staleAfter 
 			"age", time.Since(record.CreatedAt).Round(time.Second),
 		)
 
+		if err := db.MarkRetryAttempt(ctx, record.TxnID); err != nil {
+			slog.Error("[SWEEPER] Failed to mark retry attempt in DB", "txn_id", record.TxnID, "error", err)
+		}
+
 		fireCtx, fireCancel := context.WithTimeout(ctx, 10*time.Second)
 		if err := dispatcher.FireWalletCredit(fireCtx, event, record.WalletID, record.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL); err != nil {
 			slog.Error("[SWEEPER] Re-fire failed", "txn_id", record.TxnID, "error", err)
