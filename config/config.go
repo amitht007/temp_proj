@@ -11,19 +11,19 @@ import (
 
 // Config holds the fully-resolved runtime configuration for this service.
 type Config struct {
-	AppEnv               string
-	GCPProjectID           string
-	PubSubMerchantSubID    string
-	PubSubWalletSubID      string
+	AppEnv              string
+	GCPProjectID        string
+	PubSubMerchantSubID string
+	PubSubWalletSubID   string
 
-	InternalWalletURL string
-	FeeMgmtURL        string
-	EncryptionKey     string
-	EncryptPayload    bool
-	CassandraSS       string
-	WalletCallbackURL string
-	MongoDBSM         string
-	OnboardingDBSM    string
+	InternalWalletURL      string
+	FeeMgmtURL             string
+	EncryptionKey          string
+	EncryptPayload         bool
+	CassandraSS            string
+	WalletCallbackURL      string
+	MongoDBSM              string
+	OnboardingDBSM         string
 	PubSubPublisherTopicID string
 
 	WebhookMaxConcurrent int
@@ -41,9 +41,9 @@ type Endpoint struct {
 
 // envBlock mirrors one environment entry inside config.yaml.
 type envBlock struct {
-	GCPProjectID           string `yaml:"gcp_project_id"`
-	PubSubMerchantSubID    string `yaml:"pubsub_merchant_sub_id"`
-	PubSubWalletSubID      string `yaml:"pubsub_wallet_sub_id"`
+	GCPProjectID        string `yaml:"gcp_project_id"`
+	PubSubMerchantSubID string `yaml:"pubsub_merchant_sub_id"`
+	PubSubWalletSubID   string `yaml:"pubsub_wallet_sub_id"`
 
 	InternalWalletURL      string `yaml:"internal_wallet_url"`
 	FeeMgmtURL             string `yaml:"fee_mgmt_url"`
@@ -141,7 +141,6 @@ func LoadConfig() *Config {
 	if block.PubSubWalletSubID == "" {
 		panic(fmt.Sprintf("[%s] pubsub_wallet_sub_id is required in config.json", appEnv))
 	}
-
 
 	// database_url validation is intentionally skipped — single-tenant mode
 	// does not use DB lookup. Re-enable when switching to multi-tenant:

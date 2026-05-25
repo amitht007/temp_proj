@@ -35,7 +35,7 @@ USER appuser
 COPY --from=builder /app/webhook-dispatcher .
 
 # Copy configuration files needed at runtime
-COPY --from=builder /app/config/config.json ./config/config.json
+COPY --from=builder /app/config/config.yaml ./config/config.yaml
 COPY --from=builder /app/.env ./.env
 # Execute the application
 ENTRYPOINT ["./webhook-dispatcher"]
