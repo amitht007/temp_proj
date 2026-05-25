@@ -292,9 +292,10 @@ type WalletCreditResponse struct {
 	ApiWalletTransactionID int64  `json:"apiwalletTransactionID"`
 }
 
-// FireWalletCredit makes an asynchronous HTTP POST request to credit the wallet.
-func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalWalletURL string, callbackURL string) {
-	// Parse amount to float (assuming it's a string like "1.00")
+// FireWalletCredit makes a synchronous HTTP POST request to credit the wallet.
+// Returns an error if the HTTP request fails or the wallet returns non-200,
+// so the caller can NACK the Pub/Sub message for retry.
+func FireWalletCredit(ctx context.Context, event PaymentEvent, walletID int, userID string, internalWalletURL string, callbackURL string) error {
 	var amt float64
 	fmt.Sscanf(string(event.Amount), "%f", &amt)
 
@@ -314,14 +315,12 @@ func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalW
 
 	body, err := json.Marshal(reqPayload)
 	if err != nil {
-		slog.Error("failed to marshal wallet credit request", "txn_id", event.ID, "error", err)
-		return
+		return fmt.Errorf("failed to marshal wallet credit request: %w", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, internalWalletURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, internalWalletURL, bytes.NewReader(body))
 	if err != nil {
-		slog.Error("failed to create wallet credit request", "txn_id", event.ID, "error", err)
-		return
+		return fmt.Errorf("failed to create wallet credit request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -332,8 +331,7 @@ func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalW
 	// Execute request
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		slog.Error("wallet credit request failed", "txn_id", event.ID, "error", err)
-		return
+		return fmt.Errorf("wallet credit HTTP request failed: %w", err)
 	}
 
 	// Drain and close body
@@ -346,14 +344,14 @@ func FireWalletCredit(event PaymentEvent, walletID int, userID string, internalW
 		var successResp WalletCreditResponse
 		if err := json.NewDecoder(resp.Body).Decode(&successResp); err != nil {
 			slog.Warn("wallet credit succeeded but failed to parse response", "txn_id", event.ID)
-			return
+		} else {
+			slog.Info("wallet credit request accepted",
+				"txn_id", event.ID,
+				"wallet_txn_id", successResp.WalletTransactionID,
+				"wallet_status", successResp.WalletStatus,
+			)
 		}
-		slog.Info("wallet credit successful",
-			"txn_id", event.ID,
-			"wallet_txn_id", successResp.WalletTransactionID,
-			"wallet_status", successResp.WalletStatus,
-		)
-	} else {
-		slog.Error("wallet credit returned non-200", "txn_id", event.ID, "status", resp.StatusCode)
+		return nil
 	}
+	return fmt.Errorf("wallet credit returned non-200 status: %d", resp.StatusCode)
 }

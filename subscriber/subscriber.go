@@ -45,20 +45,24 @@ func StartWalletSub(ctx context.Context, client *pubsub.Client, subID string, ma
 			return
 		}
 
-		slog.Info("[WALLET SUB] Success event received",
+		slog.Info("[WALLET SUB] Processing event",
 			"txn_id", event.ID,
 			"merchant_id", event.MerchantID,
+			"status", event.Status,
 			"raw_payload", string(msg.Data),
 		)
 
-		details, err := db.FetchMerchantDetails(ctx, event.MerchantID)
+		dbCtx, dbCancel := context.WithTimeout(ctx, 10*time.Second)
+		defer dbCancel()
+
+		details, err := db.FetchMerchantDetails(dbCtx, event.MerchantID)
 		if err != nil {
 			slog.Error("[WALLET SUB] Failed to fetch merchant details", "txn_id", event.ID, "error", err)
 			msg.Nack()
 			return
 		}
 
-		isNew, err := db.SaveTransaction(ctx, event, details)
+		isNew, err := db.SaveTransaction(dbCtx, event, details)
 		if err != nil {
 			slog.Error("[WALLET SUB] Failed to save transaction", "txn_id", event.ID, "error", err)
 			msg.Nack()
@@ -83,7 +87,11 @@ func StartWalletSub(ctx context.Context, client *pubsub.Client, subID string, ma
 			"wallet_id", details.WalletID,
 			"user_id", details.UserID,
 		)
-		go dispatcher.FireWalletCredit(event, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL)
+		if err := dispatcher.FireWalletCredit(ctx, event, details.WalletID, details.UserID, internalWalletURL, walletCallbackURL); err != nil {
+			slog.Error("[WALLET SUB] Wallet credit request failed, NACKing for retry", "txn_id", event.ID, "error", err)
+			msg.Nack()
+			return
+		}
 
 		msg.Ack()
 	})
@@ -123,16 +131,19 @@ func StartMerchantSub(ctx context.Context, client *pubsub.Client, subID string, 
 			return
 		}
 
-		slog.Info("[MERCHANT SUB] Success event received", "txn_id", event.ID)
+		slog.Info("[MERCHANT SUB] Processing event", "txn_id", event.ID, "status", event.Status)
 
-		details, err := db.FetchMerchantDetails(ctx, event.MerchantID)
+		mdbCtx, mdbCancel := context.WithTimeout(ctx, 10*time.Second)
+		defer mdbCancel()
+
+		details, err := db.FetchMerchantDetails(mdbCtx, event.MerchantID)
 		if err != nil {
 			slog.Error("[MERCHANT SUB] Failed to fetch merchant details", "txn_id", event.ID, "error", err)
 			msg.Nack()
 			return
 		}
 
-		isNew, err := db.SaveTransaction(ctx, event, details)
+		isNew, err := db.SaveTransaction(mdbCtx, event, details)
 		if err != nil {
 			slog.Error("[MERCHANT SUB] Failed to save transaction", "txn_id", event.ID, "error", err)
 			msg.Nack()
@@ -182,7 +193,11 @@ func StartMerchantSub(ctx context.Context, client *pubsub.Client, subID string, 
 			return
 		}
 
-		db.MarkMerchantNotified(ctx, event.ID)
+		if _, err := db.MarkMerchantNotified(ctx, event.ID); err != nil {
+			slog.Error("[MERCHANT SUB] Failed to mark merchant notified in DB, NACKing to avoid duplicates", "txn_id", event.ID, "error", err)
+			msg.Nack()
+			return
+		}
 		msg.Ack()
 	})
 

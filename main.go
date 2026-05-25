@@ -18,6 +18,7 @@ import (
 
 	"webhook-dispatcher/config"
 	"webhook-dispatcher/db"
+	"webhook-dispatcher/dispatcher"
 	"webhook-dispatcher/publisher"
 	"webhook-dispatcher/subscriber"
 )
@@ -125,6 +126,13 @@ func main() {
 		})
 	}()
 
+	// ── 8. Start the Reconciliation Sweeper ─────────────────────────────────
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		startReconciliationSweeper(ctx, cfg)
+	}()
+
 	slog.Info("Service is up and running. Awaiting messages...")
 
 	// ── 8. Handle graceful shutdown ─────────────────────────────────────
@@ -136,11 +144,13 @@ func main() {
 
 	// Wait for subscriber to stop
 	wg.Wait()
-	slog.Info("Subscriber stopped")
+	slog.Info("Subscribers stopped")
 
-	// [MULTI-TENANT] Close DB connection pool
-	// slog.Info("Closing database connection pool")
-	// dbPool.Close()
+	// Close all DB connections cleanly
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer closeCancel()
+	db.Close(closeCtx)
+	slog.Info("Database connections closed")
 
 	slog.Info("Graceful shutdown complete")
 }
@@ -194,6 +204,89 @@ func startSubscriberWithBackoff(ctx context.Context, cfg *config.Config, name st
 				delay = maxDelay
 			}
 		}
+	}
+}
+
+// startReconciliationSweeper runs a periodic sweep for transactions where the wallet
+// never posted a callback (callback_status == ""). On finding any, it re-fires
+// the wallet credit request. Safe to run across multiple pods because the wallet
+// service performs its own idempotency checks.
+func startReconciliationSweeper(ctx context.Context, cfg *config.Config) {
+	const (
+		sweepInterval = 5 * time.Minute // how often to sweep
+		staleAfter    = 5 * time.Minute // how old a no-callback txn must be before re-fire
+		maxPerSweep   = 100             // cap re-fires per cycle to avoid wallet overload
+	)
+
+	ticker := time.NewTicker(sweepInterval)
+	defer ticker.Stop()
+
+	slog.Info("[SWEEPER] Reconciliation sweeper started",
+		"interval", sweepInterval,
+		"stale_after", staleAfter,
+		"max_per_sweep", maxPerSweep,
+	)
+
+	for {
+		select {
+		case <-ctx.Done():
+			slog.Info("[SWEEPER] Reconciliation sweeper stopping")
+			return
+		case <-ticker.C:
+			runReconciliationSweep(ctx, cfg, staleAfter, maxPerSweep)
+		}
+	}
+}
+
+// runReconciliationSweep is a single sweep cycle — called by the ticker above.
+func runReconciliationSweep(ctx context.Context, cfg *config.Config, staleAfter time.Duration, limit int) {
+	slog.Info("[SWEEPER] Sweep cycle starting")
+
+	queryCtx, queryCancel := context.WithTimeout(ctx, 15*time.Second)
+	defer queryCancel()
+
+	records, err := db.FindStuckTransactions(queryCtx, staleAfter, limit)
+	if err != nil {
+		slog.Error("[SWEEPER] Failed to query stuck transactions", "error", err)
+		return
+	}
+
+	if len(records) == 0 {
+		slog.Info("[SWEEPER] No stuck transactions found")
+		return
+	}
+
+	slog.Warn("[SWEEPER] Found stuck transactions — re-firing wallet credits",
+		"count", len(records),
+	)
+
+	for _, record := range records {
+		// Reconstruct the minimal PaymentEvent needed by FireWalletCredit.
+		// All fields are sourced from the TransactionRecord saved during SaveTransaction.
+		event := dispatcher.PaymentEvent{
+			ID:            record.TxnID,
+			MerchantID:    record.MerchantID,
+			Amount:        dispatcher.FlexibleString(record.Amount),
+			Currency:      record.Currency,
+			Status:        record.PaymentHubStatus,
+			RefID:         record.RefID,
+			ConnectorCode: record.ConnectorCode,
+		}
+
+		slog.Warn("[SWEEPER] Re-firing wallet credit",
+			"txn_id", record.TxnID,
+			"merchant_id", record.MerchantID,
+			"wallet_id", record.WalletID,
+			"age", time.Since(record.CreatedAt).Round(time.Second),
+		)
+
+		fireCtx, fireCancel := context.WithTimeout(ctx, 10*time.Second)
+		if err := dispatcher.FireWalletCredit(fireCtx, event, record.WalletID, record.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL); err != nil {
+			slog.Error("[SWEEPER] Re-fire failed", "txn_id", record.TxnID, "error", err)
+		} else {
+			slog.Info("[SWEEPER] Re-fire succeeded — wallet will call back", "txn_id", record.TxnID)
+		}
+		fireCancel()
 	}
 }
 
@@ -316,7 +409,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 		Addr:         ":8080",
 		Handler:      mux,
 		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 5 * time.Second,
+		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  30 * time.Second,
 	}
 

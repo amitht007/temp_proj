@@ -53,8 +53,9 @@ type TransactionRecord struct {
 	WalletTransactionID string    `bson:"wallet_transaction_id" json:"wallet_transaction_id"` // from Pub/Sub event
 	Message             string    `bson:"message"               json:"message"`
 	RRN                 string    `bson:"rrn"                   json:"rrn"`               // from Pub/Sub event
-	MerchantNotified    bool      `bson:"merchant_notified"     json:"merchant_notified"` // false → true after webhook 2xx
-	CallbackStatus      string    `bson:"callback_status"       json:"callback_status"`   // "" → "200" on success callback
+	MerchantNotified    bool      `bson:"merchant_notified"     json:"merchant_notified"`    // false → true after webhook 2xx
+	CallbackStatus      string    `bson:"callback_status"       json:"callback_status"`      // "" → "200" on success callback
+	WalletStatus        string    `bson:"wallet_status"         json:"wallet_status"`         // raw: SUCCESS / FAILED
 	PayerVPA            string    `bson:"payer_vpa"             json:"payer_vpa"`
 	SettlementStatus    bool      `bson:"settlement_status"     json:"settlement_status"`
 	SettlementAmountF   float64   `bson:"settlement_amount_f"   json:"settlement_amount_f"`
@@ -129,24 +130,6 @@ func InitOnboarding(ctx context.Context, secretResourceName string, database str
 
 	databaseHandle := mongoClient.Database(database)
 	slog.Info("db.InitOnboarding: MongoDB connected successfully", "database", database, "replica_set", secret.ReplSet)
-
-	// ── DIAGNOSTIC: List all databases this credential can access ─────────
-	dbNames, err := mongoClient.ListDatabaseNames(ctx, bson.M{})
-	if err != nil {
-		slog.Warn("db.InitOnboarding: [DIAGNOSTIC] could not list databases", "error", err)
-	} else {
-		slog.Info("db.InitOnboarding: [DIAGNOSTIC] accessible databases", "databases", dbNames)
-	}
-
-	// ── DIAGNOSTIC: List collections in the target database ───────────────
-	collNames, err := databaseHandle.ListCollectionNames(ctx, bson.M{})
-	if err != nil {
-		slog.Warn("db.InitOnboarding: [DIAGNOSTIC] could not list collections in target database",
-			"database", database, "error", err)
-	} else {
-		slog.Info("db.InitOnboarding: [DIAGNOSTIC] collections in target database",
-			"database", database, "collections", collNames)
-	}
 
 	onb = &Client{
 		mongo:     mongoClient,
@@ -389,6 +372,7 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 	update := bson.M{
 		"$set": bson.M{
 			"wallet_transaction_id": walletTxnIDStr,
+			"wallet_status":         cb.WalletStatus,
 			"callback_status":       callbackStatus,
 			"message":               cb.WalletStatusDesc,
 			"updated_at":            now,
@@ -464,4 +448,34 @@ func MarkMerchantNotifiedSkipped(ctx context.Context, txnID string, reason strin
 		return fmt.Errorf("db: MarkMerchantNotifiedSkipped failed for txn_id=%s: %w", txnID, err)
 	}
 	return nil
+}
+
+// FindStuckTransactions returns transactions where the wallet never posted a callback.
+// "Stuck" means: callback_status is still "" and the record is older than olderThan.
+// Results are capped at limit to avoid overwhelming the wallet service on a single sweep.
+func FindStuckTransactions(ctx context.Context, olderThan time.Duration, limit int) ([]TransactionRecord, error) {
+	if mgo == nil {
+		return nil, nil // DB not initialised — skip silently
+	}
+
+	cutoff := time.Now().UTC().Add(-olderThan)
+	filter := bson.M{
+		"callback_status": "",
+		"created_at":      bson.M{"$lt": cutoff},
+	}
+	opts := options.Find().
+		SetLimit(int64(limit)).
+		SetSort(bson.D{{Key: "created_at", Value: 1}}) // oldest first
+
+	cursor, err := mgo.transactions.Find(ctx, filter, opts)
+	if err != nil {
+		return nil, fmt.Errorf("db: FindStuckTransactions query failed: %w", err)
+	}
+	defer cursor.Close(ctx)
+
+	var records []TransactionRecord
+	if err := cursor.All(ctx, &records); err != nil {
+		return nil, fmt.Errorf("db: FindStuckTransactions decode failed: %w", err)
+	}
+	return records, nil
 }
