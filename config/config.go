@@ -1,12 +1,12 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/joho/godotenv"
+	"gopkg.in/yaml.v3"
 )
 
 // Config holds the fully-resolved runtime configuration for this service.
@@ -34,27 +34,27 @@ type Config struct {
 
 // Endpoint represents an API endpoint configuration.
 type Endpoint struct {
-	Path   string `json:"path"`
-	Method string `json:"method"`
+	Path   string `yaml:"path"`
+	Method string `yaml:"method"`
 }
 
-// envBlock mirrors one environment entry inside config.json.
+// envBlock mirrors one environment entry inside config.yaml.
 type envBlock struct {
-	GCPProjectID           string `json:"gcp_project_id"`
-	PubSubMerchantSubID    string `json:"pubsub_merchant_sub_id"`
-	PubSubWalletSubID      string `json:"pubsub_wallet_sub_id"`
+	GCPProjectID           string `yaml:"gcp_project_id"`
+	PubSubMerchantSubID    string `yaml:"pubsub_merchant_sub_id"`
+	PubSubWalletSubID      string `yaml:"pubsub_wallet_sub_id"`
 
-	InternalWalletURL string `json:"internal_wallet_url"`
-	EncryptionKey     string `json:"encryption_key"`
-	CassandraSS       string `json:"cassandra_ss"`
-	WalletCallbackURL string `json:"wallet_callback_url"`
-	MongoDBSM         string `json:"mongo_db_sm"`
-	OnboardingDBSM    string `json:"onboarding_db_sm"`
-	PubSubPublisherTopicID string `json:"pubsub_publisher_topic_id"`
+	InternalWalletURL      string `yaml:"internal_wallet_url"`
+	EncryptionKey          string `yaml:"encryption_key"`
+	CassandraSS            string `yaml:"cassandra_ss"`
+	WalletCallbackURL      string `yaml:"wallet_callback_url"`
+	MongoDBSM              string `yaml:"mongo_db_sm"`
+	OnboardingDBSM         string `yaml:"onboarding_db_sm"`
+	PubSubPublisherTopicID string `yaml:"pubsub_publisher_topic_id"`
 
-	WebhookMaxConcurrent int    `json:"webhook_max_concurrent"`
-	LogLevel             string `json:"log_level"`
-	LogFormat            string `json:"log_format"`
+	WebhookMaxConcurrent int    `yaml:"webhook_max_concurrent"`
+	LogLevel             string `yaml:"log_level"`
+	LogFormat            string `yaml:"log_format"`
 }
 
 // validEnvironments is the closed set of recognised APP_ENV values.
@@ -90,33 +90,33 @@ func LoadConfig() *Config {
 		))
 	}
 
-	// ── Step 2: resolve config.json path ─────────────────────────────────
+	// ── Step 2: resolve config.yaml path ─────────────────────────────────
 	configPath := os.Getenv("CONFIG_FILE_PATH")
 	if configPath == "" {
-		configPath = "config/config.json"
+		configPath = "config/config.yaml"
 	}
 
-	// ── Step 3: read & parse config.json ─────────────────────────────────
+	// ── Step 3: read & parse config.yaml ─────────────────────────────────
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		panic(fmt.Sprintf("cannot read config file %q: %v", configPath, err))
 	}
 
-	var rawConfig map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &rawConfig); err != nil {
+	var rawConfig map[string]yaml.Node
+	if err := yaml.Unmarshal(raw, &rawConfig); err != nil {
 		panic(fmt.Sprintf("cannot parse config file %q: %v", configPath, err))
 	}
 
 	// ── Step 3.5: parse endpoints ────────────────────────────────────────
 	var endpoints map[string]Endpoint
-	if epRaw, ok := rawConfig["endpoints"]; ok {
-		if err := json.Unmarshal(epRaw, &endpoints); err != nil {
+	if epNode, ok := rawConfig["endpoints"]; ok {
+		if err := epNode.Decode(&endpoints); err != nil {
 			panic(fmt.Sprintf("cannot parse endpoints in config file: %v", err))
 		}
 	}
 
 	// ── Step 4: pick the active environment block ─────────────────────────
-	envRaw, ok := rawConfig[appEnv]
+	envNode, ok := rawConfig[appEnv]
 	if !ok {
 		panic(fmt.Sprintf(
 			"no configuration block found for environment %q in %s",
@@ -125,7 +125,7 @@ func LoadConfig() *Config {
 	}
 
 	var block envBlock
-	if err := json.Unmarshal(envRaw, &block); err != nil {
+	if err := envNode.Decode(&block); err != nil {
 		panic(fmt.Sprintf("cannot parse environment block %q: %v", appEnv, err))
 	}
 

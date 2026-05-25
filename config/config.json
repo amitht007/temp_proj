@@ -46,18 +46,18 @@
     },
     "dc": {
         "gcp_project_id": "isu-internal",
-        "pubsub_merchant_sub_id": "payment_terminal_merchant_notify_sub",
-        "pubsub_wallet_sub_id": "payment_terminal_wallet_callback_sub",
-        "pubsub_publisher_topic_id": "payment_hub_universal-uat",
+        "pubsub_merchant_sub_id": "payment_terminal_merchant_notify_prod_sub",
+        "pubsub_wallet_sub_id": "payment_terminal_wallet_callback_prod-sub",
+        "pubsub_publisher_topic_id": "payment_hub_txn_prod ",
         "webhook_max_concurrent": 20,
         "log_level": "warn",
         "log_format": "json",
         "mongo_db_sm": "",
         "onboarding_db_sm": "",
         "encryption_key": "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
-        "internal_wallet_url": "https://internal-wallet-service.local/credit",
+        "internal_wallet_url": "hthttps://services-uat-mpurse.txninfra.com/mpurse/wallet2/doCredit",
         "cassandra_ss": "",
-        "wallet_callback_url": "https://api-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
+        "wallet_callback_url": "https://api-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
     },
     "dr": {
         "gcp_project_id": "your-project-prod",

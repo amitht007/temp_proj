@@ -100,10 +100,8 @@ func (c *Client) Publish(ctx context.Context, event CallbackEvent) {
 	result := c.topic.Publish(context.Background(), &pubsub.Message{
 		Data: data,
 		Attributes: map[string]string{
-			"txn_id":          event.TxnID,
-			"merchant_id":     event.MerchantID,
-			"wallet_status":   event.WalletStatus,
-			"callback_status": event.CallbackStatus,
+			"source":     "webhook-dispatcher",
+			"event_type": "payment.wallet_callback",
 		},
 	})
 
