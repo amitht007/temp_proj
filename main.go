@@ -368,6 +368,15 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 			}
 		}
 
+		if details.WebhookURL == "" {
+			slog.Warn("[MERCHANT PUSH] No webhook URL configured for merchant, skipping", "merchant_id", event.MerchantID, "txn_id", event.ID)
+			if err := db.MarkMerchantNotifiedSkipped(r.Context(), event.ID, "no_webhook_url"); err != nil {
+				slog.Error("[MERCHANT PUSH] Failed to mark merchant notified as skipped", "txn_id", event.ID, "error", err)
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
 		slog.Info("[MERCHANT PUSH] Firing merchant notification", "txn_id", event.ID, "webhook_url", details.WebhookURL)
 
 		dispatchCtx, dispatchCancel := context.WithTimeout(r.Context(), 10*time.Second)
