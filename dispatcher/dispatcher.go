@@ -288,6 +288,54 @@ type FeeMgmtResponse struct {
 	FeesOperation string  `json:"operation"`
 }
 
+// FetchApplicableFeesRequest is the payload for the fetchApplicableFees pre-call.
+type FetchApplicableFeesRequest struct {
+	TxnID      string   `json:"txn_id"`
+	MID        string   `json:"mid"`
+	ProgramIDs []string `json:"program_ids"`
+	Amount     float64  `json:"amount"`
+}
+
+// fireAndForgetFetchFees calls the fetchApplicableFees endpoint synchronously
+// but ignores the response. It is a best-effort pre-call before InsertTxNFeeReport.
+func fireAndForgetFetchFees(feeMgmtURL string, txnID string, merchantID string, amount float64) {
+	fetchURL := strings.Replace(feeMgmtURL, "InsertTxNFeeReport", "fetchApplicableFees", 1)
+
+	reqPayload := FetchApplicableFeesRequest{
+		TxnID:      txnID,
+		MID:        merchantID,
+		ProgramIDs: []string{"2"}, // hardcoded as per business requirement
+		Amount:     amount,
+	}
+
+	body, err := json.Marshal(reqPayload)
+	if err != nil {
+		slog.Warn("[FEE] fetchApplicableFees: failed to marshal request", "txn_id", txnID, "error", err)
+		return
+	}
+
+	curlCmd := fmt.Sprintf("curl --location '%s' -H 'Content-Type: application/json' -d '%s'", fetchURL, string(body))
+	slog.Info("[FEE] Firing fetchApplicableFees (fire-and-forget)", "txn_id", txnID, "curl", curlCmd)
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, fetchURL, bytes.NewReader(body))
+	if err != nil {
+		slog.Warn("[FEE] fetchApplicableFees: failed to build request", "txn_id", txnID, "error", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		slog.Warn("[FEE] fetchApplicableFees: request failed (ignoring)", "txn_id", txnID, "error", err)
+		return
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}()
+	slog.Info("[FEE] fetchApplicableFees: response received", "txn_id", txnID, "status", resp.StatusCode)
+}
+
 // SEND REQUEST TO THE FEE MGMT FOR TOTAL FEES
 // ApplyFee calls the fee_mgmt API to calculate the final amount to credit the wallet.
 func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, merchantID, txnID, connectorCode string) (FeeMgmtResponse, float64, error) {
@@ -295,6 +343,9 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 		// If fee URL is empty, just skip and return the original amount safely.
 		return FeeMgmtResponse{}, originalAmount, nil
 	}
+
+	// Make the synchronous (but ignored) pre-call to fetchApplicableFees
+	fireAndForgetFetchFees(feeMgmtURL, txnID, merchantID, originalAmount)
 
 	reqPayload := FeeMgmtRequest{
 		TxnID:       txnID,
