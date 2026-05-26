@@ -10,10 +10,10 @@ endpoints:
     path: "/mpurse/webhook-dispatcher/api/callback"
     method: "POST"
   push_wallet:
-    path: "/api/push/wallet"
+    path: "/mpurse/webhook-dispatcher/api/push/wallet"
     method: "POST"
   push_merchant:
-    path: "/api/push/merchant"
+    path: "/mpurse/webhook-dispatcher/api/push/merchant"
     method: "POST"
 
 # ─────────────────────────────────────────────────────────────────────────────

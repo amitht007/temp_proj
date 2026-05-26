@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand"
 	"net/http"
 	"os"
 	"os/signal"
@@ -20,9 +19,6 @@ import (
 	"webhook-dispatcher/db"
 	"webhook-dispatcher/dispatcher"
 	"webhook-dispatcher/publisher"
-	"webhook-dispatcher/subscriber"
-
-	"cloud.google.com/go/pubsub"
 )
 
 func main() {
@@ -110,23 +106,7 @@ func main() {
 		startHeartbeatServer(ctx, cfg, pub)
 	}()
 
-	// ── 6. Start the Wallet Subscriber ───────────────────────────────────────
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		startSubscriberWithBackoff(ctx, cfg, "wallet", func(c *pubsub.Client) error {
-			return subscriber.StartWalletSub(ctx, c, cfg.PubSubWalletSubID, cfg.WebhookMaxConcurrent, cfg.InternalWalletURL, cfg.WalletCallbackURL, cfg.FeeMgmtURL)
-		})
-	}()
 
-	// ── 7. Start the Merchant Subscriber ─────────────────────────────────────
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		startSubscriberWithBackoff(ctx, cfg, "merchant", func(c *pubsub.Client) error {
-			return subscriber.StartMerchantSub(ctx, c, cfg.PubSubMerchantSubID, cfg.WebhookMaxConcurrent, cfg.EncryptionKey, cfg.EncryptPayload)
-		})
-	}()
 
 	slog.Info("Service is up and running. Awaiting messages...")
 
@@ -150,57 +130,7 @@ func main() {
 	slog.Info("Graceful shutdown complete")
 }
 
-// startSubscriberWithBackoff is a generic wrapper to run subscribers with reconnect logic
-func startSubscriberWithBackoff(ctx context.Context, cfg *config.Config, name string, startFn func(*pubsub.Client) error) {
-	baseDelay := 2 * time.Second
-	maxDelay := 60 * time.Second
-	delay := baseDelay
 
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-
-		pubsubClient, err := pubsub.NewClient(ctx, cfg.GCPProjectID)
-		if err != nil {
-			slog.Error("Failed to initialize GCP Pub/Sub client", "subscriber", name, "error", err)
-			goto Backoff
-		}
-		slog.Info("GCP Pub/Sub client initialized successfully", "subscriber", name)
-
-		delay = baseDelay
-
-		err = startFn(pubsubClient)
-
-		pubsubClient.Close()
-
-		if ctx.Err() != nil {
-			return
-		}
-
-		if err != nil {
-			slog.Error("Subscriber terminated unexpectedly", "subscriber", name, "error", err)
-		} else {
-			slog.Warn("Subscriber stopped without error", "subscriber", name)
-		}
-
-	Backoff:
-		jitter := time.Duration(rand.Int63n(int64(delay/5) + 1))
-		sleepFor := delay + jitter
-
-		slog.Info("Retrying connection", "subscriber", name, "retry_in", sleepFor)
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(sleepFor):
-			delay *= 2
-			if delay > maxDelay {
-				delay = maxDelay
-			}
-		}
-	}
-}
 
 type PushMessage struct {
 	Data      string `json:"data"`
@@ -330,10 +260,16 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
 
 		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
+		feeResp, finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
 		feeCancel()
 		if err != nil {
 			slog.Error("[WALLET PUSH] Fee calculation failed", "txn_id", event.ID, "error", err)
+			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+
+		if err := db.UpdateFeeDetails(r.Context(), event.ID, feeResp.Fees, finalAmount); err != nil {
+			slog.Error("[WALLET PUSH] Failed to update fee details in DB", "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
 			return
 		}

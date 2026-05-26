@@ -449,3 +449,30 @@ func MarkMerchantNotifiedSkipped(ctx context.Context, txnID string, reason strin
 	}
 	return nil
 }
+
+// UpdateFeeDetails saves the calculated fees and settlement amount to MongoDB.
+func UpdateFeeDetails(ctx context.Context, txnID string, feeF float64, settlementAmountF float64) error {
+	if mgo == nil {
+		return fmt.Errorf("mongo client is not initialised")
+	}
+
+	filter := bson.M{"txn_id": txnID}
+	update := bson.M{
+		"$set": bson.M{
+			"fee_f":               feeF,
+			"settlement_amount_f": settlementAmountF,
+			"updated_at":          time.Now().UTC(),
+		},
+	}
+
+	res, err := mgo.transactions.UpdateOne(ctx, filter, update)
+	if err != nil {
+		return fmt.Errorf("db: UpdateFeeDetails failed for txn_id=%s: %w", txnID, err)
+	}
+
+	if res.MatchedCount == 0 {
+		return fmt.Errorf("db: UpdateFeeDetails failed, no transaction found for txn_id=%s", txnID)
+	}
+
+	return nil
+}

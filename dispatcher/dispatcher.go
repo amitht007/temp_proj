@@ -290,10 +290,10 @@ type FeeMgmtResponse struct {
 
 // SEND REQUEST TO THE FEE MGMT FOR TOTAL FEES
 // ApplyFee calls the fee_mgmt API to calculate the final amount to credit the wallet.
-func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, merchantID, txnID, connectorCode string) (float64, error) {
+func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, merchantID, txnID, connectorCode string) (FeeMgmtResponse, float64, error) {
 	if feeMgmtURL == "" {
 		// If fee URL is empty, just skip and return the original amount safely.
-		return originalAmount, nil
+		return FeeMgmtResponse{}, originalAmount, nil
 	}
 
 	reqPayload := FeeMgmtRequest{
@@ -309,20 +309,20 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 
 	body, err := json.Marshal(reqPayload)
 	if err != nil {
-		return 0, fmt.Errorf("marshal fee req failed: %w", err)
+		return FeeMgmtResponse{}, 0, fmt.Errorf("marshal fee req failed: %w", err)
 	}
 
 	slog.Info("[FEE] Calling fee_mgmt API", "txn_id", txnID, "merchant_id", merchantID, "amount", originalAmount)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, feeMgmtURL, bytes.NewReader(body))
 	if err != nil {
-		return 0, fmt.Errorf("build fee req failed: %w", err)
+		return FeeMgmtResponse{}, 0, fmt.Errorf("build fee req failed: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("fee api request failed: %w", err)
+		return FeeMgmtResponse{}, 0, fmt.Errorf("fee api request failed: %w", err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, resp.Body)
@@ -330,16 +330,16 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("fee api returned non-200 status: %d", resp.StatusCode)
+		return FeeMgmtResponse{}, 0, fmt.Errorf("fee api returned non-200 status: %d", resp.StatusCode)
 	}
 
 	var feeResp FeeMgmtResponse
 	if err := json.NewDecoder(resp.Body).Decode(&feeResp); err != nil {
-		return 0, fmt.Errorf("failed to decode fee response: %w", err)
+		return FeeMgmtResponse{}, 0, fmt.Errorf("failed to decode fee response: %w", err)
 	}
 
 	if feeResp.Status != "SUCCESS" {
-		return 0, fmt.Errorf("fee api returned failed business status: %s - %s", feeResp.Status, feeResp.StatusDesc)
+		return feeResp, 0, fmt.Errorf("fee api returned failed business status: %s - %s", feeResp.Status, feeResp.StatusDesc)
 	}
 
 	slog.Info("[FEE] Received fee breakdown", "txn_id", txnID, "fees", feeResp.Fees, "operation", feeResp.FeesOperation)
@@ -359,7 +359,7 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 
 	slog.Info("[FEE] Final amount calculated", "txn_id", txnID, "original", originalAmount, "final", finalAmount)
 
-	return finalAmount, nil
+	return feeResp, finalAmount, nil
 }
 
 // SEND REQUEST TO WALLET FOR CREDIT
