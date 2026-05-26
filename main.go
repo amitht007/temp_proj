@@ -441,11 +441,12 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 		}
 		slog.Info("[MERCHANT PUSH] [STEP 4] Merchant webhook dispatched successfully", "step", 4, "txn_id", event.ID)
 
-		// if err := db.UpdateMerchantNotified(r.Context(), event.ID, true); err != nil {
-		// 	slog.Error("[MERCHANT PUSH] Failed to update merchant_notified status", "txn_id", event.ID, "error", err)
-		// 	http.Error(w, "Internal Error", http.StatusInternalServerError)
-		// 	return
-		// }
+		if _, err := db.MarkMerchantNotified(r.Context(), event.ID); err != nil {
+			slog.Error("[MERCHANT PUSH] [STEP 4] Failed to mark merchant_notified", "txn_id", event.ID, "error", err)
+			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+		slog.Info("[MERCHANT PUSH] [STEP 4] merchant_notified marked true", "step", 4, "txn_id", event.ID)
 
 		w.WriteHeader(http.StatusOK)
 	})
