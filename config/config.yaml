@@ -80,8 +80,6 @@ stage:
 uat:
   gcp_project_id: "mpurse-496008"
 
-  pubsub_merchant_sub_id: "payment_terminal_merchant_notify_sub"
-  pubsub_wallet_sub_id:   "payment_terminal_wallet_callback_sub"
   pubsub_publisher_topic_id: "payment_hub_txn_uat"
 
   internal_wallet_url: "https://services-uat-mpurse.txninfra.com/mpurse/wallet2/doCredit"
@@ -109,8 +107,6 @@ uat:
 dc:
   gcp_project_id: "mpurse-496008"
 
-  pubsub_merchant_sub_id: "payment_terminal_merchant_notify_prod_sub"
-  pubsub_wallet_sub_id:   "payment_terminal_wallet_callback_prod-sub"
   pubsub_publisher_topic_id: "payment_hub_txn_prod" 
 
   # Updated to production URLs
@@ -135,8 +131,6 @@ dc:
 dr:
   gcp_project_id: "mpurse-496008"
 
-  pubsub_merchant_sub_id: "payment_terminal_merchant_notify_sub"
-  pubsub_wallet_sub_id:   "payment_terminal_wallet_callback_sub"
   pubsub_publisher_topic_id: "payment_hub_txn_prod"
 
   internal_wallet_url: "https://internal-wallet-service.local/credit"

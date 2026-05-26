@@ -106,8 +106,6 @@ func main() {
 		startHeartbeatServer(ctx, cfg, pub)
 	}()
 
-
-
 	slog.Info("Service is up and running. Awaiting messages...")
 
 	// ── 8. Handle graceful shutdown ─────────────────────────────────────
@@ -129,8 +127,6 @@ func main() {
 
 	slog.Info("Graceful shutdown complete")
 }
-
-
 
 type PushMessage struct {
 	Data      string `json:"data"`
@@ -168,7 +164,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 	})
 
 	// ── 1. Push Handler: Wallet Credit ──
-	pushWalletPath := "/api/push/wallet"
+	pushWalletPath := "/mpurse/webhook-dispatcher/api/push/wallet"
 	pushWalletMethod := http.MethodPost
 	if ep, ok := cfg.Endpoints["push_wallet"]; ok {
 		if ep.Path != "" {
@@ -179,6 +175,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 		}
 	}
 
+	slog.Info("[PUSH] Wallet credit endpoint registered", "path", pushWalletPath, "method", pushWalletMethod)
 	mux.HandleFunc(pushWalletPath, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != pushWalletMethod {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
@@ -317,7 +314,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 	})
 
 	// ── 2. Push Handler: Merchant Notify ──
-	pushMerchantPath := "/api/push/merchant"
+	pushMerchantPath := "/mpurse/webhook-dispatcher/api/push/merchant"
 	pushMerchantMethod := http.MethodPost
 	if ep, ok := cfg.Endpoints["push_merchant"]; ok {
 		if ep.Path != "" {
@@ -328,6 +325,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 		}
 	}
 
+	slog.Info("[PUSH] Merchant notify endpoint registered", "path", pushMerchantPath, "method", pushMerchantMethod)
 	mux.HandleFunc(pushMerchantPath, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != pushMerchantMethod {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
