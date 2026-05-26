@@ -320,6 +320,10 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	// ── Log equivalent cURL command for debugging ──
+	curlCmd := fmt.Sprintf("curl --location '%s' -H 'Content-Type: application/json' -d '%s'", feeMgmtURL, string(body))
+	slog.Info("[FEE] Firing fee management cURL", "txn_id", txnID, "curl", curlCmd)
+
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return FeeMgmtResponse{}, 0, fmt.Errorf("fee api request failed: %w", err)
@@ -330,7 +334,9 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return FeeMgmtResponse{}, 0, fmt.Errorf("fee api returned non-200 status: %d", resp.StatusCode)
+		errorBody, _ := io.ReadAll(resp.Body)
+		slog.Error("[FEE] Fee API failed with non-200 status", "txn_id", txnID, "status", resp.StatusCode, "response", string(errorBody))
+		return FeeMgmtResponse{}, 0, fmt.Errorf("fee api returned non-200 status: %d, body: %s", resp.StatusCode, string(errorBody))
 	}
 
 	var feeResp FeeMgmtResponse
