@@ -16,6 +16,11 @@ endpoints:
     path: "/mpurse/webhook-dispatcher/api/push/merchant"
     method: "POST"
 
+# Kube DNS Url for Mpurse Wallet for both UAT and Production environment :
+# UAT Base Url : http://wallet2-ack.mpurse-uat.svc.cluster.local:8080/
+
+# Prod Base Url : http://wallet2-ack.mpurse.svc.cluster.local:8080/
+
 # ─────────────────────────────────────────────────────────────────────────────
 # LOCAL / DEVELOPMENT
 # Used for local testing only. No real GCP resources — emulator or mocks.

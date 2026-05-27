@@ -67,11 +67,11 @@ type CallbackEvent struct {
 	PayerVPA          string    `json:"payer_vpa"`
 	SettlementStatus  bool      `json:"settlement_status"`
 	SettlementAmountF float64   `json:"settlement_amount"`
-	FeeF              float64   `json:"fee"`
-	FeeGstF           float64   `json:"fee_gst"`
-	SurchargeF        float64   `json:"surcharge"`
-	SurchargeGstF     float64   `json:"surcharge_gst"`
-	RefundAmountF     float64   `json:"refund_amount"`
+	FeeF              float64   `json:"fee_f"`
+	FeeGstF           float64   `json:"fee_gst_f"`
+	SurchargeF        float64   `json:"surcharge_f"`
+	SurchargeGstF     float64   `json:"surcharge_gst_f"`
+	RefundAmountF     float64   `json:"refund_amount_f"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 	PublishedAt       string    `json:"published_at"`
