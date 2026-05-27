@@ -189,13 +189,15 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 			return
 		}
 
-		// Decode base64 data
 		data, err := base64.StdEncoding.DecodeString(payload.Message.Data)
 		if err != nil {
 			slog.Error("[WALLET PUSH] [STEP 1] Failed to decode base64 data", "message_id", payload.Message.MessageID, "error", err)
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}
+
+		// Log the raw payload so we can debug exactly what is missing
+		slog.Info("[WALLET PUSH] Raw decoded payload", "raw_json", string(data))
 
 		var msgPayload struct {
 			Message dispatcher.PaymentEvent `json:"message"`
@@ -345,6 +347,9 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}
+
+		// Log the raw payload so we can debug exactly what is missing
+		slog.Info("[MERCHANT PUSH] Raw decoded payload", "raw_json", string(data))
 
 		var msgPayload struct {
 			Message dispatcher.PaymentEvent `json:"message"`
