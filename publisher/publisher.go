@@ -88,7 +88,15 @@ func (c *Client) Publish(ctx context.Context, event CallbackEvent) {
 
 	event.PublishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 
-	data, err := json.Marshal(event)
+	wrapper := struct {
+		Message CallbackEvent `json:"message"`
+		Key     string        `json:"key"`
+	}{
+		Message: event,
+		Key:     "payments_v2",
+	}
+
+	data, err := json.Marshal(wrapper)
 	if err != nil {
 		slog.Error("[PUBLISHER] Failed to marshal callback event", "txn_id", event.TxnID, "error", err)
 		return
