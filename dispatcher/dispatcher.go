@@ -397,17 +397,18 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 	slog.Info("[WALLET PUSH] [FEE] Received fee breakdown", "txn_id", txnID, "fees", feeResp.Fees, "operation", feeResp.FeesOperation)
 
 	finalAmount := originalAmount
-	operation := strings.ToLower(feeResp.FeesOperation)
+	// operation := strings.ToLower(feeResp.FeesOperation)
 
-	if operation == "credit" {
-		finalAmount = originalAmount + feeResp.Fees
-	} else if operation == "debit" {
-		finalAmount = originalAmount - feeResp.Fees
-	} else {
-		// Unknown operation — default to original or throw an error?
-		// We'll log a warning and return original if it doesn't match exactly.
-		slog.Warn("[WALLET PUSH] [FEE] Unknown fee operation, skipping fee logic", "txn_id", txnID, "operation", feeResp.FeesOperation)
-	}
+	finalAmount = originalAmount + feeResp.Fees
+	// if operation == "credit" {
+	// 	finalAmount = originalAmount + feeResp.Fees
+	// } else if operation == "debit" {
+	// 	finalAmount = originalAmount - feeResp.Fees
+	// } else {
+	// 	// Unknown operation — default to original or throw an error?
+	// 	// We'll log a warning and return original if it doesn't match exactly.
+	// 	slog.Warn("[WALLET PUSH] [FEE] Unknown fee operation, skipping fee logic", "txn_id", txnID, "operation", feeResp.FeesOperation)
+	// }
 
 	slog.Info("[WALLET PUSH] [FEE] Final amount calculated", "txn_id", txnID, "original", originalAmount, "final", finalAmount)
 
