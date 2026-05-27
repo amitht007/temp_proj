@@ -133,14 +133,15 @@ type EncryptedPayload struct {
 
 // send request to the merchant webhook for notification
 // DispatchWebhook maps event → WebhookPayload, conditionally encrypts it, and POSTs it.
-func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webhookURL string, merchantID string, encryptionKey string, encryptPayload bool) error {
+// Returns (shouldRetry, error).
+func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webhookURL string, merchantID string, encryptionKey string, encryptPayload bool) (bool, error) {
 	start := time.Now()
 
 	// ── 1. Parse domain & URI ──
 	domain := parseDomain(webhookURL)
 	u, err := url.Parse(webhookURL)
 	if err != nil {
-		return fmt.Errorf("invalid webhook url: %w", err)
+		return false, fmt.Errorf("invalid webhook url: %w", err)
 	}
 	uri := u.Path
 	_ = uri // unused
@@ -148,7 +149,7 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 	// ── 2. Marshal payload ────────────────────────────────────────────────
 	plaintextBytes, err := json.Marshal(plaintextPayload)
 	if err != nil {
-		return fmt.Errorf("marshal webhook payload: %w", err)
+		return false, fmt.Errorf("marshal webhook payload: %w", err)
 	}
 
 	slog.Info("[MERCHANT PUSH] [STEP 5] Plaintext payload built",
@@ -164,7 +165,7 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 	if encryptPayload {
 		encryptedStr, err := utils.Encrypt(encryptionKey, string(plaintextBytes))
 		if err != nil {
-			return fmt.Errorf("encryption failed: %w", err)
+			return false, fmt.Errorf("encryption failed: %w", err)
 		}
 
 		requestBody := EncryptedPayload{
@@ -172,7 +173,7 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 		}
 		body, err = json.Marshal(requestBody)
 		if err != nil {
-			return fmt.Errorf("marshal encrypted payload: %w", err)
+			return false, fmt.Errorf("marshal encrypted payload: %w", err)
 		}
 		slog.Info("[MERCHANT PUSH] [STEP 5] Payload encrypted", "step", 5, "txn_id", plaintextPayload.TxnID)
 	} else {
@@ -185,7 +186,7 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 	// ── 4. Build the HTTP request ────────────────────────────────────────
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build http request: %w", err)
+		return false, fmt.Errorf("build http request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -208,8 +209,8 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 	durationMS := time.Since(start).Milliseconds()
 
 	if err != nil {
-		slog.Error("[MERCHANT PUSH] webhook delivery failed", err)
-		return fmt.Errorf("http post to %s: %w", domain, err)
+		slog.Error("[MERCHANT PUSH] webhook delivery failed", "error", err)
+		return true, fmt.Errorf("http post to %s: %w", domain, err)
 	}
 	// Drain and close the body so the TCP connection is returned to the pool.
 	// Without draining, HTTP/1.1 keep-alive is broken and every call opens a
@@ -231,21 +232,25 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 			"result", "delivered",
 			"duration_ms", durationMS,
 		)
-		return nil
+		return false, nil
 	}
 
-	// Non-2xx → treat as a delivery failure so the caller can NACK.
-	slog.Error("merchant returned non-2xx",
+	slog.Error("[MERCHANT PUSH] webhook delivery returned non-200 status",
 		"merchant_id", merchantID,
 		"txn_id", plaintextPayload.TxnID,
 		"order_id", plaintextPayload.OrderID,
 		"status", plaintextPayload.Status,
 		"webhook_domain", domain,
 		"http_status", resp.StatusCode,
-		"result", "failed",
-		"duration_ms", durationMS,
 	)
-	return fmt.Errorf("merchant webhook returned HTTP %d", resp.StatusCode)
+
+	// 4xx client errors (except 429 Too Many Requests) shouldn't be retried
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429 {
+		return false, fmt.Errorf("webhook returned client error: %d", resp.StatusCode)
+	}
+
+	// 5xx and 429 should be retried
+	return true, fmt.Errorf("webhook returned non-200 status: %d", resp.StatusCode)
 }
 
 // parseDomain safely extracts only the host from rawURL for log-safe output.

@@ -434,12 +434,20 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 			Status:  event.Status,
 		}
 
-		if err := dispatcher.DispatchWebhook(dispatchCtx, wbPayload, details.WebhookURL, event.MerchantID, cfg.EncryptionKey, cfg.EncryptPayload); err != nil {
+		shouldRetry, err := dispatcher.DispatchWebhook(dispatchCtx, wbPayload, details.WebhookURL, event.MerchantID, cfg.EncryptionKey, cfg.EncryptPayload)
+		if err != nil {
 			slog.Error("[MERCHANT PUSH] [STEP 4] Webhook dispatch failed", "step", 4, "txn_id", event.ID, "webhook_url", details.WebhookURL, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
+			if shouldRetry {
+				slog.Info("[MERCHANT PUSH] [STEP 4] NACKing message to Pub/Sub (will retry)", "step", 4, "txn_id", event.ID)
+				http.Error(w, "Internal Error", http.StatusInternalServerError)
+				return
+			}
+			slog.Info("[MERCHANT PUSH] [STEP 4] ACKing message to Pub/Sub (non-retryable error)", "step", 4, "txn_id", event.ID)
+			// For non-retryable errors (e.g. 404), we still mark it as notified so we don't attempt it again
+			// if Pub/Sub randomly redelivers it.
+		} else {
+			slog.Info("[MERCHANT PUSH] [STEP 4] Merchant webhook dispatched successfully", "step", 4, "txn_id", event.ID)
 		}
-		slog.Info("[MERCHANT PUSH] [STEP 4] Merchant webhook dispatched successfully", "step", 4, "txn_id", event.ID)
 
 		if _, err := db.MarkMerchantNotified(r.Context(), event.ID); err != nil {
 			slog.Error("[MERCHANT PUSH] [STEP 4] Failed to mark merchant_notified", "txn_id", event.ID, "error", err)
