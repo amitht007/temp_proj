@@ -66,7 +66,7 @@ type CallbackEvent struct {
 	WalletStatus      string    `json:"wallet_status"`
 	PayerVPA          string    `json:"payer_vpa"`
 	SettlementStatus  bool      `json:"settlement_status"`
-	SettlementAmountF float64   `json:"settlement_amount"`
+	SettlementAmountF float64   `json:"settlement_amount_f"`
 	FeeF              float64   `json:"fee_f"`
 	FeeGstF           float64   `json:"fee_gst_f"`
 	SurchargeF        float64   `json:"surcharge_f"`
