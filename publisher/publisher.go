@@ -47,33 +47,34 @@ func (c *Client) Close() {
 // CallbackEvent is the payload published to the output topic after every wallet callback.
 // It mirrors the full transaction state so downstream consumers have everything they need.
 type CallbackEvent struct {
-	TxnID               string    `json:"txn_id"`
-	MerchantID          string    `json:"merchant_id"`
-	RefID               string    `json:"ref_id"`
-	ReferenceNo         string    `json:"reference_no"`
-	ConnectorCode       string    `json:"connector_code"`
-	PaymentHubStatus    string    `json:"payment_hub_status"`
-	Amount              string    `json:"amount"`
-	Currency            string    `json:"currency"`
-	WalletID            int       `json:"wallet_id"`
-	UserID              string    `json:"user_id"`
-	WalletTransactionID string    `json:"wallet_transaction_id"`
-	Message             string    `json:"message"`
-	RRN                 string    `json:"rrn"`
-	CallbackStatus      string    `json:"callback_status"`
-	MerchantNotified    bool      `json:"merchant_notified"`
-	WalletStatus        string    `json:"wallet_status"`
-	PayerVPA            string    `json:"payer_vpa"`
-	SettlementStatus    bool      `json:"settlement_status"`
-	SettlementAmountF   float64   `json:"settlement_amount_f"`
-	FeeF                float64   `json:"fee_f"`
-	FeeGstF             float64   `json:"fee_gst_f"`
-	SurchargeF          float64   `json:"surcharge_f"`
-	SurchargeGstF       float64   `json:"surcharge_gst_f"`
-	RefundAmountF       float64   `json:"refund_amount_f"`
-	CreatedAt           time.Time `json:"created_at"`
-	UpdatedAt           time.Time `json:"updated_at"`
-	PublishedAt         string    `json:"published_at"`
+	TxnID               string `json:"txn_id"`
+	MerchantID          string `json:"merchant_id"`
+	RefID               string `json:"ref_id"`
+	ReferenceNo         string `json:"reference_no"`
+	ConnectorCode       string `json:"connector_code"`
+	PaymentHubStatus    string `json:"payment_hub_status"`
+	Amount              string `json:"amount"`
+	Currency            string `json:"currency"`
+	WalletID            int    `json:"wallet_id"`
+	UserID              string `json:"user_id"`
+	WalletTransactionID string `json:"wallet_transaction_id"`
+	Message             string `json:"message"`
+	RRN                 string `json:"rrn"`
+	CallbackStatus      string `json:"callback_status"`
+	MerchantNotified    bool   `json:"merchant_notified"`
+	// status at the report end... considering this to be the wallet status
+	WalletStatus      string    `json:"wallet_status"`
+	PayerVPA          string    `json:"payer_vpa"`
+	SettlementStatus  bool      `json:"settlement_status"`
+	SettlementAmountF float64   `json:"settlement_amount"`
+	FeeF              float64   `json:"fee"`
+	FeeGstF           float64   `json:"fee_gst"`
+	SurchargeF        float64   `json:"surcharge"`
+	SurchargeGstF     float64   `json:"surcharge_gst"`
+	RefundAmountF     float64   `json:"refund_amount"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+	PublishedAt       string    `json:"published_at"`
 }
 
 // Publish serialises and publishes a CallbackEvent to the configured Pub/Sub topic.
