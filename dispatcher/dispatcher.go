@@ -1,4 +1,4 @@
-﻿package dispatcher
+package dispatcher
 
 import (
 	"bytes"
@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"webhook-dispatcher/utils"
 )
 
 // httpClient is a package-level client shared across all dispatch calls.
@@ -159,26 +157,9 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 		"payload", string(plaintextBytes),
 	)
 
-	// ── 3. Conditionally encrypt the payload ────────────────────────────
-	var body []byte
-	if encryptPayload {
-		encryptedStr, err := utils.Encrypt(encryptionKey, string(plaintextBytes))
-		if err != nil {
-			return false, fmt.Errorf("encryption failed: %w", err)
-		}
-
-		requestBody := EncryptedPayload{
-			RequestData: encryptedStr,
-		}
-		body, err = json.Marshal(requestBody)
-		if err != nil {
-			return false, fmt.Errorf("marshal encrypted payload: %w", err)
-		}
-		slog.Info("[MERCHANT OPS 🛍️] [STEP 5] Payload encrypted", "step", 5, "txn_id", plaintextPayload.TxnID)
-	} else {
-		body = plaintextBytes
-		slog.Info("[MERCHANT OPS 🛍️] [STEP 5] Payload not encrypted (ENCRYPT_PAYLOAD=false)", "step", 5, "txn_id", plaintextPayload.TxnID)
-	}
+	// ── 3. (Encryption Removed) ────────────────────────────
+	body := plaintextBytes
+	slog.Info("[MERCHANT OPS 🛍️] [STEP 5] Payload not encrypted (encryption removed)", "step", 5, "txn_id", plaintextPayload.TxnID)
 
 	slog.Info("[MERCHANT OPS 🛍️] [STEP 5] Final HTTP body to send", "step", 5, "txn_id", plaintextPayload.TxnID, "body", string(body))
 
