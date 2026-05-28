@@ -1,4 +1,4 @@
-package dispatcher
+﻿package dispatcher
 
 import (
 	"bytes"
@@ -151,7 +151,7 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 		return false, fmt.Errorf("marshal webhook payload: %w", err)
 	}
 
-	slog.Info("[MERCHANT PUSH] [STEP 5] Plaintext payload built",
+	slog.Info("[MERCHANT OPS 🛍️] [STEP 5] Plaintext payload built",
 		"step", 5,
 		"txn_id", plaintextPayload.TxnID,
 		"merchant_id", merchantID,
@@ -174,13 +174,13 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 		if err != nil {
 			return false, fmt.Errorf("marshal encrypted payload: %w", err)
 		}
-		slog.Info("[MERCHANT PUSH] [STEP 5] Payload encrypted", "step", 5, "txn_id", plaintextPayload.TxnID)
+		slog.Info("[MERCHANT OPS 🛍️] [STEP 5] Payload encrypted", "step", 5, "txn_id", plaintextPayload.TxnID)
 	} else {
 		body = plaintextBytes
-		slog.Info("[MERCHANT PUSH] [STEP 5] Payload not encrypted (ENCRYPT_PAYLOAD=false)", "step", 5, "txn_id", plaintextPayload.TxnID)
+		slog.Info("[MERCHANT OPS 🛍️] [STEP 5] Payload not encrypted (ENCRYPT_PAYLOAD=false)", "step", 5, "txn_id", plaintextPayload.TxnID)
 	}
 
-	slog.Info("[MERCHANT PUSH] [STEP 5] Final HTTP body to send", "step", 5, "txn_id", plaintextPayload.TxnID, "body", string(body))
+	slog.Info("[MERCHANT OPS 🛍️] [STEP 5] Final HTTP body to send", "step", 5, "txn_id", plaintextPayload.TxnID, "body", string(body))
 
 	// ── 4. Build the HTTP request ────────────────────────────────────────
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
@@ -202,13 +202,13 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 	// Log the cURL format for debugging our dispatch to the merchant
 	curlCmd := fmt.Sprintf("curl -X POST '%s' -H 'Content-Type: application/json' -H 'Accept: application/json' -H 'transactionid: %s' -H 'orderId: %s' -H 'merchantId: %s' -H 'authcTxnId: %s' -d '%s'",
 		webhookURL, plaintextPayload.TxnID, plaintextPayload.OrderID, merchantID, plaintextPayload.TxnID, string(body))
-	slog.Info("[MERCHANT PUSH] [STEP 5] Firing webhook to merchant cURL", "step", 5, "txn_id", plaintextPayload.TxnID, "curl", curlCmd)
+	slog.Info("[MERCHANT OPS 🛍️] [STEP 5] Firing webhook to merchant cURL", "step", 5, "txn_id", plaintextPayload.TxnID, "curl", curlCmd)
 
 	resp, err := httpClient.Do(req)
 	durationMS := time.Since(start).Milliseconds()
 
 	if err != nil {
-		slog.Error("[MERCHANT PUSH] webhook delivery failed", "error", err)
+		slog.Error("[MERCHANT OPS 🛍️] webhook delivery failed", "error", err)
 		return true, fmt.Errorf("http post to %s: %w", domain, err)
 	}
 	// Drain and close the body so the TCP connection is returned to the pool.
@@ -221,7 +221,7 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 
 	// ── 6. Evaluate HTTP status ──────────────────────────────────────────
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		slog.Info("[MERCHANT PUSH] webhook delivered",
+		slog.Info("[MERCHANT OPS 🛍️] webhook delivered",
 			"merchant_id", merchantID,
 			"txn_id", plaintextPayload.TxnID,
 			"order_id", plaintextPayload.OrderID,
@@ -234,7 +234,7 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 		return false, nil
 	}
 
-	slog.Error("[MERCHANT PUSH] webhook delivery returned non-200 status",
+	slog.Error("[MERCHANT OPS 🛍️] webhook delivery returned non-200 status",
 		"merchant_id", merchantID,
 		"txn_id", plaintextPayload.TxnID,
 		"order_id", plaintextPayload.OrderID,
@@ -305,30 +305,30 @@ func fireAndForgetFetchFees(feeMgmtURL string, txnID string, merchantID string, 
 
 	body, err := json.Marshal(reqPayload)
 	if err != nil {
-		slog.Warn("[WALLET PUSH] [FEE] fetchApplicableFees: failed to marshal request", "txn_id", txnID, "error", err)
+		slog.Warn("[WALLET OPS 💸] [FEE] fetchApplicableFees: failed to marshal request", "txn_id", txnID, "error", err)
 		return
 	}
 
 	curlCmd := fmt.Sprintf("curl --location '%s' -H 'Content-Type: application/json' -d '%s'", fetchURL, string(body))
-	slog.Info("[WALLET PUSH] [FEE] Firing fetchApplicableFees (fire-and-forget)", "txn_id", txnID, "curl", curlCmd)
+	slog.Info("[WALLET OPS 💸] [FEE] Firing fetchApplicableFees (fire-and-forget)", "txn_id", txnID, "curl", curlCmd)
 
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, fetchURL, bytes.NewReader(body))
 	if err != nil {
-		slog.Warn("[WALLET PUSH] [FEE] fetchApplicableFees: failed to build request", "txn_id", txnID, "error", err)
+		slog.Warn("[WALLET OPS 💸] [FEE] fetchApplicableFees: failed to build request", "txn_id", txnID, "error", err)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		slog.Warn("[WALLET PUSH] [FEE] fetchApplicableFees: request failed (ignoring)", "txn_id", txnID, "error", err)
+		slog.Warn("[WALLET OPS 💸] [FEE] fetchApplicableFees: request failed (ignoring)", "txn_id", txnID, "error", err)
 		return
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 	}()
-	slog.Info("[WALLET PUSH] [FEE] fetchApplicableFees: response received", "txn_id", txnID, "status", resp.StatusCode)
+	slog.Info("[WALLET OPS 💸] [FEE] fetchApplicableFees: response received", "txn_id", txnID, "status", resp.StatusCode)
 }
 
 // SEND REQUEST TO THE FEE MGMT FOR TOTAL FEES
@@ -358,7 +358,7 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 		return FeeMgmtResponse{}, 0, fmt.Errorf("marshal fee req failed: %w", err)
 	}
 
-	slog.Info("[WALLET PUSH] [FEE] Calling fee_mgmt API", "txn_id", txnID, "merchant_id", merchantID, "amount", originalAmount)
+	slog.Info("[WALLET OPS 💸] [FEE] Calling fee_mgmt API", "txn_id", txnID, "merchant_id", merchantID, "amount", originalAmount)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, feeMgmtURL, bytes.NewReader(body))
 	if err != nil {
@@ -368,7 +368,7 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 
 	// ── Log equivalent cURL command for debugging ──
 	curlCmd := fmt.Sprintf("curl --location '%s' -H 'Content-Type: application/json' -d '%s'", feeMgmtURL, string(body))
-	slog.Info("[WALLET PUSH] [FEE] Firing fee management cURL", "txn_id", txnID, "curl", curlCmd)
+	slog.Info("[WALLET OPS 💸] [FEE] Firing fee management cURL", "txn_id", txnID, "curl", curlCmd)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -381,7 +381,7 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errorBody, _ := io.ReadAll(resp.Body)
-		slog.Error("[WALLET PUSH] [FEE] Fee API failed with non-200 status", "txn_id", txnID, "status", resp.StatusCode, "response", string(errorBody))
+		slog.Error("[WALLET OPS 💸] [FEE] Fee API failed with non-200 status", "txn_id", txnID, "status", resp.StatusCode, "response", string(errorBody))
 		return FeeMgmtResponse{}, 0, fmt.Errorf("fee api returned non-200 status: %d, body: %s", resp.StatusCode, string(errorBody))
 	}
 
@@ -394,7 +394,7 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 		return feeResp, 0, fmt.Errorf("fee api returned failed business status: %s - %s", feeResp.Status, feeResp.StatusDesc)
 	}
 
-	slog.Info("[WALLET PUSH] [FEE] Received fee breakdown", "txn_id", txnID, "fees", feeResp.Fees, "operation", feeResp.FeesOperation)
+	slog.Info("[WALLET OPS 💸] [FEE] Received fee breakdown", "txn_id", txnID, "fees", feeResp.Fees, "operation", feeResp.FeesOperation)
 
 	finalAmount := originalAmount
 	// operation := strings.ToLower(feeResp.FeesOperation)
@@ -407,10 +407,10 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 	// } else {
 	// 	// Unknown operation — default to original or throw an error?
 	// 	// We'll log a warning and return original if it doesn't match exactly.
-	// 	slog.Warn("[WALLET PUSH] [FEE] Unknown fee operation, skipping fee logic", "txn_id", txnID, "operation", feeResp.FeesOperation)
+	// 	slog.Warn("[WALLET OPS 💸] [FEE] Unknown fee operation, skipping fee logic", "txn_id", txnID, "operation", feeResp.FeesOperation)
 	// }
 
-	slog.Info("[WALLET PUSH] [FEE] Final amount calculated", "txn_id", txnID, "original", originalAmount, "final", finalAmount)
+	slog.Info("[WALLET OPS 💸] [FEE] Final amount calculated", "txn_id", txnID, "original", originalAmount, "final", finalAmount)
 
 	return feeResp, finalAmount, nil
 }
@@ -473,7 +473,7 @@ func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, w
 
 	// ── Log equivalent cURL command for debugging ──
 	curlCmd := fmt.Sprintf("curl -X POST '%s' -H 'Content-Type: application/json' -d '%s'", internalWalletURL, string(body))
-	slog.Info("[WALLET PUSH] Firing wallet credit cURL", "txn_id", event.ID, "curl", curlCmd)
+	slog.Info("[WALLET OPS 💸] Firing wallet credit cURL", "txn_id", event.ID, "curl", curlCmd)
 
 	// Execute request
 	resp, err := httpClient.Do(req)
@@ -490,9 +490,9 @@ func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, w
 	if resp.StatusCode == http.StatusOK {
 		var successResp WalletCreditResponse
 		if err := json.NewDecoder(resp.Body).Decode(&successResp); err != nil {
-			slog.Warn("[WALLET PUSH] wallet credit succeeded but failed to parse response", "txn_id", event.ID)
+			slog.Warn("[WALLET OPS 💸] wallet credit succeeded but failed to parse response", "txn_id", event.ID)
 		} else {
-			slog.Info("[WALLET PUSH] wallet credit request accepted",
+			slog.Info("[WALLET OPS 💸] wallet credit request accepted",
 				"txn_id", event.ID,
 				"wallet_txn_id", successResp.WalletTransactionID,
 				"wallet_status", successResp.WalletStatus,

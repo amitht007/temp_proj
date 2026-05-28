@@ -1,4 +1,4 @@
-package controllers
+﻿package controllers
 
 import (
 	"context"
@@ -23,7 +23,7 @@ type PublisherClient struct {
 // Call Close() when the service shuts down.
 func NewPublisher(ctx context.Context, gcpProjectID string, topicID string) (*PublisherClient, error) {
 	if topicID == "" {
-		slog.Warn("[PUBLISHER] pubsub_publisher_topic_id is empty — publishing disabled")
+		slog.Warn("[PUBLISHER 🚀] pubsub_publisher_topic_id is empty — publishing disabled")
 		return &PublisherClient{topic: nil}, nil
 	}
 
@@ -37,7 +37,7 @@ func NewPublisher(ctx context.Context, gcpProjectID string, topicID string) (*Pu
 	topic.PublishSettings.CountThreshold = 1
 	topic.PublishSettings.DelayThreshold = 10 * time.Millisecond
 
-	slog.Info("[PUBLISHER] Pub/Sub publisher initialized", "project_id", gcpProjectID, "topic_id", topicID)
+	slog.Info("[PUBLISHER 🚀] Pub/Sub publisher initialized", "project_id", gcpProjectID, "topic_id", topicID)
 	return &PublisherClient{topic: topic}, nil
 }
 
@@ -86,7 +86,7 @@ type CallbackEvent struct {
 // This call is non-blocking — the result is checked asynchronously via Get().
 func (c *PublisherClient) Publish(ctx context.Context, event CallbackEvent) {
 	if c.topic == nil {
-		slog.Warn("[PUBLISHER] Topic not configured, skipping publish", "txn_id", event.TxnID)
+		slog.Warn("[PUBLISHER 🚀] Topic not configured, skipping publish", "txn_id", event.TxnID)
 		return
 	}
 
@@ -102,10 +102,10 @@ func (c *PublisherClient) Publish(ctx context.Context, event CallbackEvent) {
 
 	data, err := json.Marshal(wrapper)
 	if err != nil {
-		slog.Error("[PUBLISHER] Failed to marshal callback event", "txn_id", event.TxnID, "error", err)
+		slog.Error("[PUBLISHER 🚀] Failed to marshal callback event", "txn_id", event.TxnID, "error", err)
 		return
 	}
-	slog.Info("[PUBLISHER] Publishing payload to Pub/Sub topic",
+	slog.Info("[PUBLISHER 🚀] Publishing payload to Pub/Sub topic",
 		"txn_id", event.TxnID,
 		"payload", string(data),
 	)
@@ -124,14 +124,14 @@ func (c *PublisherClient) Publish(ctx context.Context, event CallbackEvent) {
 		defer cancel()
 		msgID, err := result.Get(getCtx)
 		if err != nil {
-			slog.Error("[PUBLISHER] Failed to publish callback event to topic",
+			slog.Error("[PUBLISHER 🚀] Failed to publish callback event to topic",
 				"txn_id", event.TxnID,
 				"wallet_status", event.WalletStatus,
 				"error", err,
 			)
 			return
 		}
-		slog.Info("[PUBLISHER] Callback event published successfully",
+		slog.Info("[PUBLISHER 🚀] Callback event published successfully",
 			"txn_id", event.TxnID,
 			"wallet_status", event.WalletStatus,
 			"callback_status", event.CallbackStatus,
@@ -150,20 +150,20 @@ func HealthCheck() http.HandlerFunc {
 
 func HandleCallback(pub *PublisherClient) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		slog.Info("[CALLBACK API] Received incoming request", "method", r.Method, "url", r.URL.String())
+		slog.Info("[CALLBACK API 🔔] Received incoming request", "method", r.Method, "url", r.URL.String())
 
 		// Read raw body for logging
 		rawBody, err := io.ReadAll(r.Body)
 		if err != nil {
-			slog.Error("[CALLBACK API] Failed to read request body", "error", err)
+			slog.Error("[CALLBACK API 🔔] Failed to read request body", "error", err)
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}
-		slog.Info("[CALLBACK API] Raw payload received", "body", string(rawBody))
+		slog.Info("[CALLBACK API 🔔] Raw payload received", "body", string(rawBody))
 
 		var payload db.WalletCallbackPayload
 		if err := json.Unmarshal(rawBody, &payload); err != nil {
-			slog.Error("[CALLBACK API] JSON decode failed", "error", err, "body", string(rawBody))
+			slog.Error("[CALLBACK API 🔔] JSON decode failed", "error", err, "body", string(rawBody))
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}
@@ -181,7 +181,7 @@ func HandleCallback(pub *PublisherClient) http.HandlerFunc {
 		}
 
 		if record == nil {
-			// Not found in MongoDB
+			// [DB 💾] Not found in MongoDB
 			http.Error(w, "Transaction Not Found", http.StatusNotFound)
 			return
 		}

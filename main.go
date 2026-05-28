@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -211,7 +211,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *controll
 
 	mux.HandleFunc(cbPath, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != cbMethod {
-			slog.Warn("[CALLBACK API] Rejected due to invalid method", "expected", cbMethod, "got", r.Method)
+			slog.Warn("[CALLBACK API 🔔] Rejected due to invalid method", "expected", cbMethod, "got", r.Method)
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
