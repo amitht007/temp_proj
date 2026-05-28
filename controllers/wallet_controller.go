@@ -171,7 +171,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 
 		slog.Info("[WALLET OPS 💸] [STEP 4] Calling fee management API", "step", 4, "txn_id", event.ID, "original_amount", originalAmt)
 		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		feeResp, finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
+		feeResp, finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, cfg.FeeTriggerURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
 		feeCancel()
 		if err != nil {
 			slog.Error("[WALLET OPS 💸] [STEP 4] Fee calculation failed", "step", 4, "txn_id", event.ID, "error", err)

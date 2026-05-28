@@ -1,4 +1,4 @@
-package dispatcher
+﻿package dispatcher
 
 import (
 	"bytes"
@@ -274,8 +274,7 @@ type FetchApplicableFeesRequest struct {
 
 // fireAndForgetFetchFees calls the fetchApplicableFees endpoint synchronously
 // but ignores the response. It is a best-effort pre-call before InsertTxNFeeReport.
-func fireAndForgetFetchFees(feeMgmtURL string, txnID string, merchantID string, amount float64) {
-	fetchURL := strings.Replace(feeMgmtURL, "InsertTxNFeeReport", "fetchApplicableFees", 1)
+func fireAndForgetFetchFees(feetriggerUrl string, txnID string, merchantID string, amount float64) {
 
 	reqPayload := FetchApplicableFeesRequest{
 		TxnID:      txnID,
@@ -290,10 +289,10 @@ func fireAndForgetFetchFees(feeMgmtURL string, txnID string, merchantID string, 
 		return
 	}
 
-	curlCmd := fmt.Sprintf("curl --location '%s' -H 'Content-Type: application/json' -d '%s'", fetchURL, string(body))
+	curlCmd := fmt.Sprintf("curl --location '%s' -H 'Content-Type: application/json' -d '%s'", feetriggerUrl, string(body))
 	slog.Info("[WALLET OPS 💸] [FEE] Firing fetchApplicableFees (fire-and-forget)", "txn_id", txnID, "curl", curlCmd)
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, fetchURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, feetriggerUrl, bytes.NewReader(body))
 	if err != nil {
 		slog.Warn("[WALLET OPS 💸] [FEE] fetchApplicableFees: failed to build request", "txn_id", txnID, "error", err)
 		return
@@ -314,14 +313,15 @@ func fireAndForgetFetchFees(feeMgmtURL string, txnID string, merchantID string, 
 
 // SEND REQUEST TO THE FEE MGMT FOR TOTAL FEES
 // ApplyFee calls the fee_mgmt API to calculate the final amount to credit the wallet.
-func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, merchantID, txnID, connectorCode string) (FeeMgmtResponse, float64, error) {
+func ApplyFee(ctx context.Context, feeMgmtURL string, feetriggerUrl string, originalAmount float64, merchantID, txnID, connectorCode string) (FeeMgmtResponse, float64, error) {
 	if feeMgmtURL == "" {
 		// If fee URL is empty, just skip and return the original amount safely.
 		return FeeMgmtResponse{}, originalAmount, nil
 	}
+	// feetriggerUrl here
 
 	// Make the synchronous (but ignored) pre-call to fetchApplicableFees
-	fireAndForgetFetchFees(feeMgmtURL, txnID, merchantID, originalAmount)
+	fireAndForgetFetchFees(feetriggerUrl, txnID, merchantID, originalAmount)
 	// sending the program name here
 	reqPayload := FeeMgmtRequest{
 		TxnID:       txnID,

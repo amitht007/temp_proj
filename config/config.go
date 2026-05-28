@@ -11,11 +11,12 @@ import (
 
 // Config holds the fully-resolved runtime configuration for this service.
 type Config struct {
-	AppEnv                 string
-	GCPProjectID           string
+	AppEnv       string
+	GCPProjectID string
 
 	InternalWalletURL      string
 	FeeMgmtURL             string
+	FeeTriggerURL          string
 	EncryptionKey          string
 	EncryptPayload         bool
 	CassandraSS            string
@@ -39,10 +40,11 @@ type Endpoint struct {
 
 // envBlock mirrors one environment entry inside config.yaml.
 type envBlock struct {
-	GCPProjectID           string `yaml:"gcp_project_id"`
+	GCPProjectID string `yaml:"gcp_project_id"`
 
 	InternalWalletURL      string `yaml:"internal_wallet_url"`
 	FeeMgmtURL             string `yaml:"fee_mgmt_url"`
+	FeeTriggerURL          string `yaml:"fee_trigger_url"`
 	EncryptionKey          string `yaml:"encryption_key"`
 	CassandraSS            string `yaml:"cassandra_ss"`
 	WalletCallbackURL      string `yaml:"wallet_callback_url"`
@@ -160,6 +162,7 @@ func LoadConfig() *Config {
 		PubSubPublisherTopicID: block.PubSubPublisherTopicID,
 		InternalWalletURL:      block.InternalWalletURL,
 		FeeMgmtURL:             block.FeeMgmtURL,
+		FeeTriggerURL:          block.FeeTriggerURL,
 		EncryptionKey:          block.EncryptionKey,
 		EncryptPayload:         encryptPayload,
 		CassandraSS:            block.CassandraSS,
