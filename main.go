@@ -430,13 +430,38 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 
 		slog.Info("[MERCHANT PUSH] [STEP 4] Firing merchant webhook notification", "step", 4, "txn_id", event.ID, "webhook_url", details.WebhookURL)
 
+		var originalAmt float64
+		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
+
+		slog.Info("[MERCHANT PUSH] [STEP 4] Calling fee management API", "step", 4, "txn_id", event.ID, "original_amount", originalAmt)
+		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
+		feeResp, finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
+		feeCancel()
+		if err != nil {
+			slog.Error("[MERCHANT PUSH] [STEP 4] Fee calculation failed", "step", 4, "txn_id", event.ID, "error", err)
+			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+		slog.Info("[MERCHANT PUSH] [STEP 4] Fee calculated successfully",
+			"step", 4,
+			"txn_id", event.ID,
+			"original_amount", originalAmt,
+			"fees", feeResp.Fees,
+			"operation", feeResp.FeesOperation,
+			"settlement_amount", finalAmount,
+		)
+
 		dispatchCtx, dispatchCancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer dispatchCancel()
 
 		wbPayload := dispatcher.WebhookPayload{
-			TxnID:   event.ID,
-			OrderID: event.RefID,
-			Status:  event.Status,
+			TxnID:     event.ID,
+			OrderID:   event.RefID,
+			Status:    event.Status,
+			Amount:    fmt.Sprintf("%.2f", finalAmount),
+			Currency:  event.Currency,
+			Connector: event.ConnectorCode,
+			Timestamp: time.Now().UTC().Format(time.RFC3339),
 		}
 
 		shouldRetry, err := dispatcher.DispatchWebhook(dispatchCtx, wbPayload, details.WebhookURL, event.MerchantID, cfg.EncryptionKey, cfg.EncryptPayload)

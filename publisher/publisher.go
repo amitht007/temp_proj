@@ -47,7 +47,7 @@ func (c *Client) Close() {
 // CallbackEvent is the payload published to the output topic after every wallet callback.
 // It mirrors the full transaction state so downstream consumers have everything they need.
 type CallbackEvent struct {
-	TxnID               string `json:"txn_id"`
+	TxnID               string `json:"id"`
 	MerchantID          string `json:"merchant_id"`
 	RefID               string `json:"ref_id"`
 	ReferenceNo         string `json:"reference_no"`

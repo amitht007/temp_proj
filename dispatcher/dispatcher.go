@@ -91,15 +91,14 @@ type PaymentEvent struct {
 
 // WebhookPayload is the original data structure. Now used as the inner plaintext.
 type WebhookPayload struct {
-	Event        string `json:"event"`
-	TxnID        string `json:"txn_id"`
-	OrderID      string `json:"order_id"`
-	Status       string `json:"status"`
-	Amount       string `json:"amount"`
-	Currency     string `json:"currency"`
-	GatewayRefNo string `json:"gateway_ref_no"`
-	Connector    string `json:"connector"`
-	Timestamp    string `json:"timestamp"`
+	Event     string `json:"event"`
+	TxnID     string `json:"txn_id"`
+	OrderID   string `json:"order_id"`
+	Status    string `json:"status"`
+	Amount    string `json:"amount"`
+	Currency  string `json:"currency"`
+	Connector string `json:"connector"`
+	Timestamp string `json:"timestamp"`
 }
 
 // SafeString dereferences a string pointer safely.
