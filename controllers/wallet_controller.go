@@ -15,7 +15,7 @@ import (
 	"webhook-dispatcher/dispatcher"
 )
 
-func HandleWalletPush(cfg *config.Config) http.HandlerFunc {
+func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var payload PushPayload
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -107,6 +107,67 @@ func HandleWalletPush(cfg *config.Config) http.HandlerFunc {
 
 		var originalAmt float64
 		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
+
+		// ── FAST-TRACK FOR FAILED TRANSACTIONS ──
+		if s == "failed" || s == "failure" {
+			slog.Info("[WALLET PUSH] [FAST-TRACK] Transaction arrived as failed. Bypassing fee calculation and wallet credit.", "txn_id", event.ID)
+
+			// 1. Update Fee DB with 0 fees, passing through original amount
+			if err := db.UpdateFeeDetails(r.Context(), event.ID, 0, originalAmt); err != nil {
+				slog.Error("[WALLET PUSH] [FAST-TRACK] Failed to update fee details for failed transaction", "txn_id", event.ID, "error", err)
+				http.Error(w, "Internal Error", http.StatusInternalServerError)
+				return
+			}
+
+			// 2. Simulate Wallet Callback failure so DB registers the failure correctly
+			fakePayload := db.WalletCallbackPayload{
+				TxnID:            event.ID,
+				WalletStatus:     "FAILED",
+				WalletStatusDesc: "Transaction failed upstream before wallet credit",
+				WalletStatusCode: 500, // generic failure code
+			}
+			record, err := db.UpdateWalletCallback(r.Context(), fakePayload)
+			if err != nil {
+				slog.Error("[WALLET PUSH] [FAST-TRACK] Failed to update wallet callback for failed transaction", "txn_id", event.ID, "error", err)
+				http.Error(w, "Internal Error", http.StatusInternalServerError)
+				return
+			}
+
+			// 3. Publish to Pub/Sub to notify merchant push
+			if record != nil {
+				pub.Publish(r.Context(), CallbackEvent{
+					TxnID:               record.TxnID,
+					MerchantID:          record.MerchantID,
+					RefID:               record.RefID,
+					ReferenceNo:         record.ReferenceNo,
+					ConnectorCode:       record.ConnectorCode,
+					PaymentHubStatus:    record.PaymentHubStatus,
+					Amount:              fmt.Sprintf("%.2f", record.SettlementAmountF),
+					Currency:            record.Currency,
+					WalletID:            record.WalletID,
+					UserID:              record.UserID,
+					WalletTransactionID: record.WalletTransactionID,
+					Message:             record.Message,
+					RRN:                 record.RRN,
+					CallbackStatus:      record.CallbackStatus,
+					MerchantNotified:    record.MerchantNotified,
+					WalletStatus:        fakePayload.WalletStatus,
+					PayerVPA:            record.PayerVPA,
+					SettlementStatus:    record.SettlementStatus,
+					SettlementAmountF:   record.SettlementAmountF,
+					FeeF:                record.FeeF,
+					FeeGstF:             record.FeeGstF,
+					SurchargeF:          record.SurchargeF,
+					SurchargeGstF:       record.SurchargeGstF,
+					RefundAmountF:       record.RefundAmountF,
+					CreatedAt:           record.CreatedAt,
+					UpdatedAt:           record.UpdatedAt,
+				})
+			}
+
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 
 		slog.Info("[WALLET PUSH] [STEP 4] Calling fee management API", "step", 4, "txn_id", event.ID, "original_amount", originalAmt)
 		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)

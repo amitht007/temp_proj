@@ -174,7 +174,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *controll
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		controllers.HandleWalletPush(cfg)(w, r)
+		controllers.HandleWalletPush(cfg, pub)(w, r)
 	})
 
 	// ── 2. Push Handler: Merchant Notify ──
