@@ -76,12 +76,12 @@ type PaymentEvent struct {
 	Message             *string        `json:"message"`
 	RefID               string         `json:"ref_id"`
 	RRN                 *string        `json:"rrn"`
-	UserID              FlexibleString `json:"userid"`              // Notice: new payload uses "userid"
-	WalletID            FlexibleString `json:"walletid"`            // Notice: new payload uses "walletid"
-	WalletTransactionID FlexibleString `json:"walletTransactionID"` // Notice: new payload uses "walletTransactionID"
+	UserID              FlexibleString `json:"user_id"`               // Notice: new payload uses "userid"
+	WalletID            FlexibleString `json:"wallet_id"`             // Notice: new payload uses "walletid"
+	WalletTransactionID FlexibleString `json:"wallet_transaction_id"` // Notice: new payload uses "walletTransactionID"
 	PayerVPA            *string        `json:"payer_vpa"`
 	SettlementStatus    *bool          `json:"settlement_status"`
-	SettlementAmountF   *float64       `json:"settlement_amount_f"`
+	SettlementAmountF   *float64       `json:"settlement_amount"`
 	FeeF                *float64       `json:"fee_f"`
 	FeeGstF             *float64       `json:"fee_gst_f"`
 	SurchargeF          *float64       `json:"surcharge_f"`

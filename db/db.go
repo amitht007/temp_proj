@@ -53,9 +53,9 @@ type TransactionRecord struct {
 	WalletTransactionID string    `bson:"wallet_transaction_id" json:"wallet_transaction_id"` // from Pub/Sub event
 	Message             string    `bson:"message"               json:"message"`
 	RRN                 string    `bson:"rrn"                   json:"rrn"`               // from Pub/Sub event
-	MerchantNotified    bool      `bson:"merchant_notified"     json:"merchant_notified"`    // false → true after webhook 2xx
-	CallbackStatus      string    `bson:"callback_status"       json:"callback_status"`      // "" → "200" on success callback
-	WalletStatus        string    `bson:"wallet_status"         json:"wallet_status"`         // raw: SUCCESS / FAILED
+	MerchantNotified    bool      `bson:"merchant_notified"     json:"merchant_notified"` // false → true after webhook 2xx
+	CallbackStatus      string    `bson:"callback_status"       json:"callback_status"`   // "" → "200" on success callback
+	WalletStatus        string    `bson:"wallet_status"         json:"wallet_status"`     // raw: SUCCESS / FAILED
 	PayerVPA            string    `bson:"payer_vpa"             json:"payer_vpa"`
 	SettlementStatus    bool      `bson:"settlement_status"     json:"settlement_status"`
 	SettlementAmountF   float64   `bson:"settlement_amount_f"   json:"settlement_amount_f"`

@@ -433,15 +433,22 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 		var originalAmt float64
 		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
 
+		finalAmount := originalAmt
+		consistentStatus := "failed"
+		if ms == "success" {
+			consistentStatus = "success"
+		}
+
 		slog.Info("[MERCHANT PUSH] [STEP 4] Calling fee management API", "step", 4, "txn_id", event.ID, "original_amount", originalAmt)
 		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		feeResp, finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
+		feeResp, calculatedAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
 		feeCancel()
 		if err != nil {
 			slog.Error("[MERCHANT PUSH] [STEP 4] Fee calculation failed", "step", 4, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
 			return
 		}
+		finalAmount = calculatedAmount
 		slog.Info("[MERCHANT PUSH] [STEP 4] Fee calculated successfully",
 			"step", 4,
 			"txn_id", event.ID,
@@ -457,7 +464,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 		wbPayload := dispatcher.WebhookPayload{
 			TxnID:     event.ID,
 			OrderID:   event.RefID,
-			Status:    event.Status,
+			Status:    consistentStatus,
 			Amount:    fmt.Sprintf("%.2f", finalAmount),
 			Currency:  event.Currency,
 			Connector: event.ConnectorCode,
@@ -551,7 +558,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 			ReferenceNo:         record.ReferenceNo,
 			ConnectorCode:       record.ConnectorCode,
 			PaymentHubStatus:    record.PaymentHubStatus,
-			Amount:              record.Amount,
+			Amount:              fmt.Sprintf("%.2f", record.SettlementAmountF),
 			Currency:            record.Currency,
 			WalletID:            record.WalletID,
 			UserID:              record.UserID,
