@@ -2,10 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
-	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -16,9 +12,8 @@ import (
 	"time"
 
 	"webhook-dispatcher/config"
+	"webhook-dispatcher/controllers"
 	"webhook-dispatcher/db"
-	"webhook-dispatcher/dispatcher"
-	"webhook-dispatcher/publisher"
 )
 
 func main() {
@@ -91,7 +86,7 @@ func main() {
 	}
 
 	// ── 6. Initialize Pub/Sub Publisher ─────────────────────────────────
-	pub, err := publisher.New(ctx, cfg.GCPProjectID, cfg.PubSubPublisherTopicID)
+	pub, err := controllers.NewPublisher(ctx, cfg.GCPProjectID, cfg.PubSubPublisherTopicID)
 	if err != nil {
 		slog.Error("Failed to initialize Pub/Sub publisher", "error", err)
 		os.Exit(1)
@@ -139,7 +134,7 @@ type PushPayload struct {
 }
 
 // startHeartbeatServer runs a minimal HTTP server for liveness probe + callback endpoint.
-func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publisher.Client) {
+func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *controllers.PublisherClient) {
 	mux := http.NewServeMux()
 
 	path := "/HbtChk"
@@ -158,9 +153,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
+		controllers.HealthCheck()(w, r)
 	})
 
 	// ── 1. Push Handler: Wallet Credit ──
@@ -181,138 +174,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-
-		var payload PushPayload
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			slog.Error("[WALLET PUSH] [STEP 1] Failed to decode push payload", "error", err)
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-
-		data, err := base64.StdEncoding.DecodeString(payload.Message.Data)
-		if err != nil {
-			slog.Error("[WALLET PUSH] [STEP 1] Failed to decode base64 data", "message_id", payload.Message.MessageID, "error", err)
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-
-		// Log the raw payload so we can debug exactly what is missing
-		slog.Info("[WALLET PUSH] Raw decoded payload", "raw_json", string(data))
-
-		var msgPayload struct {
-			Message dispatcher.PaymentEvent `json:"message"`
-			Key     string                  `json:"key"`
-		}
-		if err := json.Unmarshal(data, &msgPayload); err != nil {
-			slog.Error("[WALLET PUSH] [STEP 1] Failed to unmarshal message JSON", "error", err)
-			// Return 200 so Pub/Sub drops malformed messages instead of infinite retry
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		event := msgPayload.Message
-		if event.MerchantID == "" || event.ID == "" {
-			slog.Warn("[WALLET PUSH] [STEP 1] Invalid event — missing txn_id or merchant_id", "merchant_id", event.MerchantID, "txn_id", event.ID)
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		s := strings.ToLower(event.Status)
-		if s != "success" && s != "failure" && s != "failed" {
-			slog.Info("[WALLET PUSH] [STEP 1] Ignoring event with irrelevant status", "txn_id", event.ID, "status", event.Status)
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		slog.Info("[WALLET PUSH] [STEP 1] Push message received and decoded",
-			"step", 1,
-			"txn_id", event.ID,
-			"merchant_id", event.MerchantID,
-			"status", event.Status,
-			"amount", string(event.Amount),
-			"connector_code", event.ConnectorCode,
-			"subscription", payload.Subscription,
-		)
-
-		dbCtx, dbCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer dbCancel()
-
-		slog.Info("[WALLET PUSH] [STEP 2] Fetching merchant details", "step", 2, "txn_id", event.ID, "merchant_id", event.MerchantID)
-		details, err := db.FetchMerchantDetails(dbCtx, event.MerchantID)
-		if err != nil {
-			slog.Error("[WALLET PUSH] [STEP 2] Failed to fetch merchant details", "step", 2, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-		slog.Info("[WALLET PUSH] [STEP 2] Merchant details fetched", "step", 2, "txn_id", event.ID, "wallet_id", details.WalletID, "user_id", details.UserID)
-
-		slog.Info("[WALLET PUSH] [STEP 3] Saving transaction to MongoDB", "step", 3, "txn_id", event.ID)
-		isNew, err := db.SaveTransaction(dbCtx, event, details)
-		if err != nil {
-			slog.Error("[WALLET PUSH] [STEP 3] Failed to save transaction", "step", 3, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-
-		if !isNew {
-			slog.Info("[WALLET PUSH] [STEP 3] Transaction already exists, checking callback status", "step", 3, "txn_id", event.ID)
-			existing, fetchErr := db.GetTransaction(r.Context(), event.ID)
-			if fetchErr != nil {
-				slog.Error("[WALLET PUSH] [STEP 3] Failed to fetch existing transaction", "step", 3, "txn_id", event.ID, "error", fetchErr)
-				http.Error(w, "Internal Error", http.StatusInternalServerError)
-				return
-			}
-			if existing != nil && existing.CallbackStatus == "200" {
-				slog.Info("[WALLET PUSH] [STEP 3] Transaction fully processed by wallet. ACKing.", "step", 3, "txn_id", event.ID)
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-			slog.Info("[WALLET PUSH] [STEP 3] Transaction exists but not yet processed, proceeding", "step", 3, "txn_id", event.ID)
-		}
-
-		var originalAmt float64
-		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
-
-		slog.Info("[WALLET PUSH] [STEP 4] Calling fee management API", "step", 4, "txn_id", event.ID, "original_amount", originalAmt)
-		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		feeResp, finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
-		feeCancel()
-		if err != nil {
-			slog.Error("[WALLET PUSH] [STEP 4] Fee calculation failed", "step", 4, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-		slog.Info("[WALLET PUSH] [STEP 4] Fee calculated successfully",
-			"step", 4,
-			"txn_id", event.ID,
-			"original_amount", originalAmt,
-			"fees", feeResp.Fees,
-			"operation", feeResp.FeesOperation,
-			"settlement_amount", finalAmount,
-		)
-
-		if err := db.UpdateFeeDetails(r.Context(), event.ID, feeResp.Fees, finalAmount); err != nil {
-			slog.Error("[WALLET PUSH] [STEP 4] Failed to update fee details in DB", "step", 4, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-		slog.Info("[WALLET PUSH] [STEP 4] Fee details persisted to MongoDB", "step", 4, "txn_id", event.ID)
-
-		slog.Info("[WALLET PUSH] [STEP 5] Firing wallet credit request",
-			"step", 5,
-			"txn_id", event.ID,
-			"wallet_id", details.WalletID,
-			"user_id", details.UserID,
-			"settlement_amount", finalAmount,
-		)
-		if err := dispatcher.FireWalletCredit(r.Context(), event, finalAmount, details.WalletID, details.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL); err != nil {
-			slog.Error("[WALLET PUSH] [STEP 5] Wallet credit request failed", "step", 5, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-		slog.Info("[WALLET PUSH] [STEP 5] Wallet credit request accepted. Awaiting callback.", "step", 5, "txn_id", event.ID)
-
-		w.WriteHeader(http.StatusOK)
+		controllers.HandleWalletPush(cfg)(w, r)
 	})
 
 	// ── 2. Push Handler: Merchant Notify ──
@@ -333,167 +195,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-
-		var payload PushPayload
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			slog.Error("[MERCHANT PUSH] [STEP 1] Failed to decode push payload", "error", err)
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-
-		data, err := base64.StdEncoding.DecodeString(payload.Message.Data)
-		if err != nil {
-			slog.Error("[MERCHANT PUSH] [STEP 1] Failed to decode base64 data", "message_id", payload.Message.MessageID, "error", err)
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-
-		// Log the raw payload so we can debug exactly what is missing
-		slog.Info("[MERCHANT PUSH] Raw decoded payload", "raw_json", string(data))
-
-		var msgPayload struct {
-			Message dispatcher.PaymentEvent `json:"message"`
-			Key     string                  `json:"key"`
-		}
-		if err := json.Unmarshal(data, &msgPayload); err != nil {
-			slog.Error("[MERCHANT PUSH] [STEP 1] Failed to unmarshal message JSON", "error", err)
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		event := msgPayload.Message
-		if event.MerchantID == "" || event.ID == "" {
-			slog.Warn("[MERCHANT PUSH] [STEP 1] Invalid event — missing txn_id or merchant_id", "merchant_id", event.MerchantID, "txn_id", event.ID)
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		ms := strings.ToLower(event.Status)
-		if ms != "success" && ms != "failure" && ms != "failed" {
-			slog.Info("[MERCHANT PUSH] [STEP 1] Ignoring event with irrelevant status", "txn_id", event.ID, "status", event.Status)
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		slog.Info("[MERCHANT PUSH] [STEP 1] Push message received and decoded",
-			"step", 1,
-			"txn_id", event.ID,
-			"merchant_id", event.MerchantID,
-			"status", event.Status,
-			"subscription", payload.Subscription,
-		)
-
-		mdbCtx, mdbCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer mdbCancel()
-
-		slog.Info("[MERCHANT PUSH] [STEP 2] Fetching merchant details", "step", 2, "txn_id", event.ID, "merchant_id", event.MerchantID)
-		details, err := db.FetchMerchantDetails(mdbCtx, event.MerchantID)
-		if err != nil {
-			slog.Error("[MERCHANT PUSH] [STEP 2] Failed to fetch merchant details", "step", 2, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-		slog.Info("[MERCHANT PUSH] [STEP 2] Merchant details fetched", "step", 2, "txn_id", event.ID, "webhook_url", details.WebhookURL)
-
-		slog.Info("[MERCHANT PUSH] [STEP 3] Saving transaction to MongoDB", "step", 3, "txn_id", event.ID)
-		isNew, err := db.SaveTransaction(mdbCtx, event, details)
-		if err != nil {
-			slog.Error("[MERCHANT PUSH] [STEP 3] Failed to save transaction", "step", 3, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-
-		if !isNew {
-			slog.Info("[MERCHANT PUSH] [STEP 3] Transaction already exists, checking merchant_notified", "step", 3, "txn_id", event.ID)
-			existing, fetchErr := db.GetTransaction(r.Context(), event.ID)
-			if fetchErr != nil {
-				slog.Error("[MERCHANT PUSH] [STEP 3] Failed to fetch existing transaction", "step", 3, "txn_id", event.ID, "error", fetchErr)
-				http.Error(w, "Internal Error", http.StatusInternalServerError)
-				return
-			}
-			if existing != nil && existing.MerchantNotified {
-				slog.Info("[MERCHANT PUSH] [STEP 3] Merchant already notified. ACKing.", "step", 3, "txn_id", event.ID)
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-			slog.Info("[MERCHANT PUSH] [STEP 3] Merchant not yet notified, proceeding", "step", 3, "txn_id", event.ID)
-		}
-
-		if details.WebhookURL == "" {
-			slog.Warn("[MERCHANT PUSH] [STEP 4] No webhook URL configured for merchant, skipping dispatch", "step", 4, "merchant_id", event.MerchantID, "txn_id", event.ID)
-			if err := db.MarkMerchantNotifiedSkipped(r.Context(), event.ID, "no_webhook_url"); err != nil {
-				slog.Error("[MERCHANT PUSH] [STEP 4] Failed to mark merchant notified as skipped", "step", 4, "txn_id", event.ID, "error", err)
-			}
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		slog.Info("[MERCHANT PUSH] [STEP 4] Firing merchant webhook notification", "step", 4, "txn_id", event.ID, "webhook_url", details.WebhookURL)
-
-		var originalAmt float64
-		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
-
-		finalAmount := originalAmt
-		consistentStatus := "failed"
-		if ms == "success" {
-			consistentStatus = "success"
-		}
-
-		slog.Info("[MERCHANT PUSH] [STEP 4] Calling fee management API", "step", 4, "txn_id", event.ID, "original_amount", originalAmt)
-		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		feeResp, calculatedAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
-		feeCancel()
-		if err != nil {
-			slog.Error("[MERCHANT PUSH] [STEP 4] Fee calculation failed", "step", 4, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-		finalAmount = calculatedAmount
-		slog.Info("[MERCHANT PUSH] [STEP 4] Fee calculated successfully",
-			"step", 4,
-			"txn_id", event.ID,
-			"original_amount", originalAmt,
-			"fees", feeResp.Fees,
-			"operation", feeResp.FeesOperation,
-			"settlement_amount", finalAmount,
-		)
-
-		dispatchCtx, dispatchCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer dispatchCancel()
-
-		wbPayload := dispatcher.WebhookPayload{
-			TxnID:     event.ID,
-			OrderID:   event.RefID,
-			Status:    consistentStatus,
-			Amount:    fmt.Sprintf("%.2f", finalAmount),
-			Currency:  event.Currency,
-			Connector: event.ConnectorCode,
-			Timestamp: time.Now().UTC().Format(time.RFC3339),
-		}
-
-		shouldRetry, err := dispatcher.DispatchWebhook(dispatchCtx, wbPayload, details.WebhookURL, event.MerchantID, cfg.EncryptionKey, cfg.EncryptPayload)
-		if err != nil {
-			slog.Error("[MERCHANT PUSH] [STEP 4] Webhook dispatch failed", "step", 4, "txn_id", event.ID, "webhook_url", details.WebhookURL, "error", err)
-			if shouldRetry {
-				slog.Info("[MERCHANT PUSH] [STEP 4] NACKing message to Pub/Sub (will retry)", "step", 4, "txn_id", event.ID)
-				http.Error(w, "Internal Error", http.StatusInternalServerError)
-				return
-			}
-			slog.Info("[MERCHANT PUSH] [STEP 4] ACKing message to Pub/Sub (non-retryable error)", "step", 4, "txn_id", event.ID)
-			// For non-retryable errors (e.g. 404), we still mark it as notified so we don't attempt it again
-			// if Pub/Sub randomly redelivers it.
-		} else {
-			slog.Info("[MERCHANT PUSH] [STEP 4] Merchant webhook dispatched successfully", "step", 4, "txn_id", event.ID)
-		}
-
-		if _, err := db.MarkMerchantNotified(r.Context(), event.ID); err != nil {
-			slog.Error("[MERCHANT PUSH] [STEP 4] Failed to mark merchant_notified", "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-		slog.Info("[MERCHANT PUSH] [STEP 4] merchant_notified marked true", "step", 4, "txn_id", event.ID)
-
-		w.WriteHeader(http.StatusOK)
+		controllers.HandleMerchantPush(cfg)(w, r)
 	})
 
 	cbPath := "/mpurse/webhook-dispatcher/api/callback"
@@ -508,82 +210,12 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *publishe
 	}
 
 	mux.HandleFunc(cbPath, func(w http.ResponseWriter, r *http.Request) {
-		slog.Info("[CALLBACK API] Received incoming request", "method", r.Method, "url", r.URL.String())
-
 		if r.Method != cbMethod {
 			slog.Warn("[CALLBACK API] Rejected due to invalid method", "expected", cbMethod, "got", r.Method)
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-
-		// Read raw body for logging
-		rawBody, err := io.ReadAll(r.Body)
-		if err != nil {
-			slog.Error("[CALLBACK API] Failed to read request body", "error", err)
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-		slog.Info("[CALLBACK API] Raw payload received", "body", string(rawBody))
-
-		var payload db.WalletCallbackPayload
-		if err := json.Unmarshal(rawBody, &payload); err != nil {
-			slog.Error("[CALLBACK API] JSON decode failed", "error", err, "body", string(rawBody))
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-
-		if payload.TxnID == "" || payload.WalletStatus == "" {
-			http.Error(w, "Missing txnid or walletStatus", http.StatusBadRequest)
-			return
-		}
-
-		record, err := db.UpdateWalletCallback(r.Context(), payload)
-		if err != nil {
-			slog.Error("[STEP 4.1] failed to process wallet callback", "step", "4.1", "txn_id", payload.TxnID, "error", err)
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-			return
-		}
-
-		if record == nil {
-			// Not found in MongoDB
-			http.Error(w, "Transaction Not Found", http.StatusNotFound)
-			return
-		}
-
-		// ── ALWAYS publish to Pub/Sub topic after every callback (success or failure) ──
-		pub.Publish(r.Context(), publisher.CallbackEvent{
-			TxnID:               record.TxnID,
-			MerchantID:          record.MerchantID,
-			RefID:               record.RefID,
-			ReferenceNo:         record.ReferenceNo,
-			ConnectorCode:       record.ConnectorCode,
-			PaymentHubStatus:    record.PaymentHubStatus,
-			Amount:              fmt.Sprintf("%.2f", record.SettlementAmountF),
-			Currency:            record.Currency,
-			WalletID:            record.WalletID,
-			UserID:              record.UserID,
-			WalletTransactionID: record.WalletTransactionID,
-			Message:             record.Message,
-			RRN:                 record.RRN,
-			CallbackStatus:      record.CallbackStatus,
-			MerchantNotified:    record.MerchantNotified,
-			WalletStatus:        payload.WalletStatus,
-			PayerVPA:            record.PayerVPA,
-			SettlementStatus:    record.SettlementStatus,
-			SettlementAmountF:   record.SettlementAmountF,
-			FeeF:                record.FeeF,
-			FeeGstF:             record.FeeGstF,
-			SurchargeF:          record.SurchargeF,
-			SurchargeGstF:       record.SurchargeGstF,
-			RefundAmountF:       record.RefundAmountF,
-			CreatedAt:           record.CreatedAt,
-			UpdatedAt:           record.UpdatedAt,
-		})
-
-		// ── Final Step: Return success to Wallet ──
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"message":"callback processed successfully"}`))
+		controllers.HandleCallback(pub)(w, r)
 	})
 
 	srv := &http.Server{

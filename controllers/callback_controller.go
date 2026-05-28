@@ -1,31 +1,35 @@
-package publisher
+package controllers
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"cloud.google.com/go/pubsub"
+
+	"webhook-dispatcher/db"
 )
 
-// Client wraps a GCP Pub/Sub topic handle for publishing callback events.
-type Client struct {
+// PublisherClient wraps a GCP Pub/Sub topic handle for publishing callback events.
+type PublisherClient struct {
 	topic *pubsub.Topic
 }
 
-// New creates and returns a Publisher Client for the given topic.
+// NewPublisher creates and returns a Publisher Client for the given topic.
 // Call Close() when the service shuts down.
-func New(ctx context.Context, gcpProjectID string, topicID string) (*Client, error) {
+func NewPublisher(ctx context.Context, gcpProjectID string, topicID string) (*PublisherClient, error) {
 	if topicID == "" {
 		slog.Warn("[PUBLISHER] pubsub_publisher_topic_id is empty — publishing disabled")
-		return &Client{topic: nil}, nil
+		return &PublisherClient{topic: nil}, nil
 	}
 
 	psClient, err := pubsub.NewClient(ctx, gcpProjectID)
 	if err != nil {
-		return nil, fmt.Errorf("publisher.New: failed to create pubsub client: %w", err)
+		return nil, fmt.Errorf("NewPublisher: failed to create pubsub client: %w", err)
 	}
 
 	topic := psClient.Topic(topicID)
@@ -34,11 +38,11 @@ func New(ctx context.Context, gcpProjectID string, topicID string) (*Client, err
 	topic.PublishSettings.DelayThreshold = 10 * time.Millisecond
 
 	slog.Info("[PUBLISHER] Pub/Sub publisher initialized", "project_id", gcpProjectID, "topic_id", topicID)
-	return &Client{topic: topic}, nil
+	return &PublisherClient{topic: topic}, nil
 }
 
 // Close stops the topic and flushes any pending messages.
-func (c *Client) Close() {
+func (c *PublisherClient) Close() {
 	if c.topic != nil {
 		c.topic.Stop()
 	}
@@ -63,7 +67,7 @@ type CallbackEvent struct {
 	CallbackStatus      string `json:"callback_status"`
 	MerchantNotified    bool   `json:"merchant_notified"`
 	// status at the report end... considering this to be the wallet status
-	WalletStatus      string    `json:"wallet_status"`
+	WalletStatus      string    `json:"status"`
 	PayerVPA          string    `json:"payer_vpa"`
 	SettlementStatus  bool      `json:"settlement_status"`
 	SettlementAmountF float64   `json:"settlement_amount_f"`
@@ -80,7 +84,7 @@ type CallbackEvent struct {
 // Publish serialises and publishes a CallbackEvent to the configured Pub/Sub topic.
 // It is safe to call even when the publisher was initialised with an empty topic (no-op).
 // This call is non-blocking — the result is checked asynchronously via Get().
-func (c *Client) Publish(ctx context.Context, event CallbackEvent) {
+func (c *PublisherClient) Publish(ctx context.Context, event CallbackEvent) {
 	if c.topic == nil {
 		slog.Warn("[PUBLISHER] Topic not configured, skipping publish", "txn_id", event.TxnID)
 		return
@@ -134,4 +138,87 @@ func (c *Client) Publish(ctx context.Context, event CallbackEvent) {
 			"msg_id", msgID,
 		)
 	}()
+}
+
+func HealthCheck() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}
+}
+
+func HandleCallback(pub *PublisherClient) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		slog.Info("[CALLBACK API] Received incoming request", "method", r.Method, "url", r.URL.String())
+
+		// Read raw body for logging
+		rawBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			slog.Error("[CALLBACK API] Failed to read request body", "error", err)
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+		slog.Info("[CALLBACK API] Raw payload received", "body", string(rawBody))
+
+		var payload db.WalletCallbackPayload
+		if err := json.Unmarshal(rawBody, &payload); err != nil {
+			slog.Error("[CALLBACK API] JSON decode failed", "error", err, "body", string(rawBody))
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+
+		if payload.TxnID == "" || payload.WalletStatus == "" {
+			http.Error(w, "Missing txnid or walletStatus", http.StatusBadRequest)
+			return
+		}
+
+		record, err := db.UpdateWalletCallback(r.Context(), payload)
+		if err != nil {
+			slog.Error("[STEP 4.1] failed to process wallet callback", "step", "4.1", "txn_id", payload.TxnID, "error", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+
+		if record == nil {
+			// Not found in MongoDB
+			http.Error(w, "Transaction Not Found", http.StatusNotFound)
+			return
+		}
+
+		// ── ALWAYS publish to Pub/Sub topic after every callback (success or failure) ──
+		pub.Publish(r.Context(), CallbackEvent{
+			TxnID:               record.TxnID,
+			MerchantID:          record.MerchantID,
+			RefID:               record.RefID,
+			ReferenceNo:         record.ReferenceNo,
+			ConnectorCode:       record.ConnectorCode,
+			PaymentHubStatus:    record.PaymentHubStatus,
+			Amount:              fmt.Sprintf("%.2f", record.SettlementAmountF),
+			Currency:            record.Currency,
+			WalletID:            record.WalletID,
+			UserID:              record.UserID,
+			WalletTransactionID: record.WalletTransactionID,
+			Message:             record.Message,
+			RRN:                 record.RRN,
+			CallbackStatus:      record.CallbackStatus,
+			MerchantNotified:    record.MerchantNotified,
+			WalletStatus:        payload.WalletStatus,
+			PayerVPA:            record.PayerVPA,
+			SettlementStatus:    record.SettlementStatus,
+			SettlementAmountF:   record.SettlementAmountF,
+			FeeF:                record.FeeF,
+			FeeGstF:             record.FeeGstF,
+			SurchargeF:          record.SurchargeF,
+			SurchargeGstF:       record.SurchargeGstF,
+			RefundAmountF:       record.RefundAmountF,
+			CreatedAt:           record.CreatedAt,
+			UpdatedAt:           record.UpdatedAt,
+		})
+
+		// ── Final Step: Return success to Wallet ──
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"message":"callback processed successfully"}`))
+	}
 }
