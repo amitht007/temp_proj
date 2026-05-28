@@ -340,7 +340,7 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, originalAmount float64, me
 
 	// Make the synchronous (but ignored) pre-call to fetchApplicableFees
 	fireAndForgetFetchFees(feeMgmtURL, txnID, merchantID, originalAmount)
-
+	// sending the program name here
 	reqPayload := FeeMgmtRequest{
 		TxnID:       txnID,
 		Amount:      originalAmount,
