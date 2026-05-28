@@ -163,18 +163,16 @@ func HandleMerchantPush(cfg *config.Config) http.HandlerFunc {
 				return
 			}
 			slog.Info("[MERCHANT PUSH] [STEP 4] ACKing message to Pub/Sub (non-retryable error)", "step", 4, "txn_id", event.ID)
-			// For non-retryable errors (e.g. 404), we still mark it as notified so we don't attempt it again
-			// if Pub/Sub randomly redelivers it.
+			slog.Info("[MERCHANT PUSH] [STEP 4] merchant_notified NOT marked true due to non-retryable error", "step", 4, "txn_id", event.ID)
 		} else {
 			slog.Info("[MERCHANT PUSH] [STEP 4] Merchant webhook dispatched successfully", "step", 4, "txn_id", event.ID)
+			if _, err := db.MarkMerchantNotified(r.Context(), event.ID); err != nil {
+				slog.Error("[MERCHANT PUSH] [STEP 4] Failed to mark merchant_notified", "txn_id", event.ID, "error", err)
+				http.Error(w, "Internal Error", http.StatusInternalServerError)
+				return
+			}
+			slog.Info("[MERCHANT PUSH] [STEP 4] merchant_notified marked true", "step", 4, "txn_id", event.ID)
 		}
-
-		if _, err := db.MarkMerchantNotified(r.Context(), event.ID); err != nil {
-			slog.Error("[MERCHANT PUSH] [STEP 4] Failed to mark merchant_notified", "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-		slog.Info("[MERCHANT PUSH] [STEP 4] merchant_notified marked true", "step", 4, "txn_id", event.ID)
 
 		w.WriteHeader(http.StatusOK)
 	}

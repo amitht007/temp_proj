@@ -243,13 +243,14 @@ func DispatchWebhook(ctx context.Context, plaintextPayload WebhookPayload, webho
 		"http_status", resp.StatusCode,
 	)
 
-	// 4xx client errors (except 429 Too Many Requests) shouldn't be retried
-	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429 {
+	// 4xx client errors (except 400 Bad Request and 429 Too Many Requests) shouldn't be retried.
+	// 404 Not Found is also non-retryable (shouldRetry = false).
+	if resp.StatusCode >= 401 && resp.StatusCode < 500 && resp.StatusCode != 429 {
 		return false, fmt.Errorf("webhook returned client error: %d", resp.StatusCode)
 	}
 
-	// 5xx and 429 should be retried
-	return true, fmt.Errorf("webhook returned non-200 status: %d", resp.StatusCode)
+	// 5xx, 400, and 429 should be retried
+	return true, fmt.Errorf("webhook returned retryable error: %d", resp.StatusCode)
 }
 
 // parseDomain safely extracts only the host from rawURL for log-safe output.
