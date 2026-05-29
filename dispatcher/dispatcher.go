@@ -321,7 +321,7 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, feetriggerUrl string, orig
 	// feetriggerUrl here
 
 	// Make the synchronous (but ignored) pre-call to fetchApplicableFees
-	fireAndForgetFetchFees(feetriggerUrl, txnID, merchantID, originalAmount)
+	// fireAndForgetFetchFees(feetriggerUrl, txnID, merchantID, originalAmount)
 	// sending the program name here
 	reqPayload := FeeMgmtRequest{
 		TxnID:       txnID,
