@@ -78,7 +78,6 @@ func InitCassandra(ctx context.Context, secretResourceName string) error {
 		return fmt.Errorf("[CASSANDRA] failed to fetch secret: %w", err)
 	}
 
-
 	var secret CassandraSecret
 	if err := json.Unmarshal(decoded, &secret); err != nil {
 		return fmt.Errorf("[CASSANDRA] failed to parse secret JSON: %w", err)
@@ -103,7 +102,7 @@ func InitCassandra(ctx context.Context, secretResourceName string) error {
 	if len(hosts) == 0 {
 		return fmt.Errorf("[CASSANDRA] no hosts or IPs provided in Cassandra secret")
 	}
-
+	// look at the retrial logic for cassandra
 	// 3. Connect to Cassandra
 	cluster := gocql.NewCluster(hosts...)
 	cluster.Port = secret.Port
@@ -261,5 +260,3 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 
 	return nil
 }
-
-

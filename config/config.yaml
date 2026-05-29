@@ -6,8 +6,9 @@ endpoints:
   health_check:
     path: "/mpurse/webhook-dispatcher/api/HbtChk"
     method: "GET"
+    # callback wallet mention
   callback:
-    path: "/mpurse/webhook-dispatcher/api/callback"
+    path: "/mpurse/webhook-dispatcher/api/wallet-callback"
     method: "POST"
   push_wallet:
     path: "/mpurse/webhook-dispatcher/api/push/wallet"
@@ -39,7 +40,7 @@ dev:
   internal_wallet_url: "https://internal-wallet-service.local/credit"
 
   # URL that the wallet service calls back on after crediting
-  wallet_callback_url: "https://api-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
+  wallet_callback_url: "https://api-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/wallet-callback"
 
   
 
@@ -51,7 +52,6 @@ dev:
   # AES encryption key for merchant webhook payloads (base64-encoded)
   encryption_key: "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
 
-  webhook_max_concurrent: 20
   log_level:  "debug"
   log_format: "text"
 
@@ -76,7 +76,6 @@ stage:
 
   encryption_key: "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
 
-  webhook_max_concurrent: 10
   log_level:  "info"
   log_format: "json"
 
@@ -92,7 +91,7 @@ uat:
   # internal_wallet_url: "https://services-uat-mpurse.txninfra.com/mpurse/wallet2/doCredit"
   internal_wallet_url: "http://wallet2-ack.mpurse-uat.svc.cluster.local:8080/mpurse/wallet2/doCredit"
 
-  wallet_callback_url: "https://services-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
+  wallet_callback_url: "https://services-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/wallet-callback"
   fee_mgmt_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/InsertTxNFeeReport"
   # to trigger the fee service so that when hitting the mgmt_url doesn't mess up
   fee_trigger_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/fetchApplicableFees"
@@ -108,7 +107,6 @@ uat:
 
   encryption_key: "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
 
-  webhook_max_concurrent: 10
   log_level:  "info"
   log_format: "json"
 
@@ -122,7 +120,7 @@ dc:
 
   # Updated to production URLs
   internal_wallet_url: "https://services-mpurse.txninfra.com/mpurse/wallet2/doCredit" 
-  wallet_callback_url: "https://api-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
+  wallet_callback_url: "https://api-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/wallet-callback"
 
   fee_trigger_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/fetchApplicableFees"
 
@@ -133,7 +131,6 @@ dc:
 
   encryption_key: "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
 
-  webhook_max_concurrent: 20
   log_level:  "warn"
   log_format: "json"
 
@@ -158,6 +155,5 @@ dr:
 
   encryption_key: "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
 
-  webhook_max_concurrent: 20
   log_level:  "warn"
   log_format: "json"

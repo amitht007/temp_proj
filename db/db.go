@@ -1,4 +1,4 @@
-﻿package db
+package db
 
 import (
 	"context"
@@ -232,25 +232,12 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 	return details, nil
 }
 
-// GetTransaction fetches a transaction record by txn_id. Used for idempotency checks.
-func GetTransaction(ctx context.Context, txnID string) (*TransactionRecord, error) {
-	filter := bson.M{"txn_id": txnID}
-	var record TransactionRecord
-	if err := mgo.transactions.FindOne(ctx, filter).Decode(&record); err != nil {
-		if err == mongo.ErrNoDocuments {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("db: GetTransaction failed for txn_id=%s: %w", txnID, err)
-	}
-	return &record, nil
-}
 
 // SaveTransaction inserts a new transaction record into Mongo (idempotent via $setOnInsert).
 // Returns (true, nil) if it was newly inserted, or (false, nil) if it already existed.
-// Data sourcing:
-//   - walletId          → from merchants DB (details.WalletID)
-//   - user_id, rrn, reference_no, wallet_transaction_id → from Pub/Sub event directly
-func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails) (bool, error) {
+// Fee API is called BEFORE this function so the complete record (including fee) is written
+// in a single atomic upsert — no follow-up UpdateFeeDetails call needed.
+func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails, feeF float64, settlementAmountF float64) (bool, error) {
 	slog.Info("[STEP 3] SaveTransaction called", "step", 3, "txn_id", event.ID)
 
 	now := time.Now().UTC()
@@ -264,18 +251,18 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		PaymentHubStatus:    event.Status,         // "success" from event
 		Amount:              string(event.Amount), // FlexibleString → string
 		Currency:            event.Currency,
-		WalletID:            details.WalletID,                  // from merchants DB
-		UserID:              details.UserID,                    // from merchants DB (scientific notation safe)
-		WebhookURL:          details.WebhookURL,                // from merchants DB
-		WalletTransactionID: string(event.WalletTransactionID), // from Pub/Sub event
+		WalletID:            details.WalletID,
+		UserID:              details.UserID,
+		WebhookURL:          details.WebhookURL,
+		WalletTransactionID: string(event.WalletTransactionID),
 		Message:             dispatcher.SafeString(event.Message),
-		RRN:                 dispatcher.SafeString(event.RRN), // from Pub/Sub event
+		RRN:                 dispatcher.SafeString(event.RRN),
 		MerchantNotified:    false,
 		CallbackStatus:      "",
 		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
 		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
-		SettlementAmountF:   dispatcher.SafeFloat64(event.SettlementAmountF),
-		FeeF:                dispatcher.SafeFloat64(event.FeeF),
+		SettlementAmountF:   settlementAmountF,
+		FeeF:                feeF,
 		FeeGstF:             dispatcher.SafeFloat64(event.FeeGstF),
 		SurchargeF:          dispatcher.SafeFloat64(event.SurchargeF),
 		SurchargeGstF:       dispatcher.SafeFloat64(event.SurchargeGstF),
@@ -314,6 +301,94 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 	return isNew, nil
 }
 
+// SaveFastTrackFailedTransaction inserts or updates a transaction in MongoDB with all the correct failed state
+// and writes it to Cassandra in one go, avoiding redundant database updates.
+func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails, settlementAmountF float64) (*TransactionRecord, error) {
+	slog.Info("[FAST-TRACK] SaveFastTrackFailedTransaction called", "txn_id", event.ID)
+
+	now := time.Now().UTC()
+
+	record := TransactionRecord{
+		TxnID:               event.ID,
+		MerchantID:          event.MerchantID,
+		RefID:               event.RefID,
+		ReferenceNo:         dispatcher.SafeString(event.ReferenceNo),
+		ConnectorCode:       event.ConnectorCode,
+		PaymentHubStatus:    event.Status,
+		Amount:              string(event.Amount),
+		Currency:            event.Currency,
+		WalletID:            details.WalletID,
+		UserID:              details.UserID,
+		WebhookURL:          details.WebhookURL,
+		WalletTransactionID: string(event.WalletTransactionID),
+		Message:             "Transaction failed upstream before wallet credit",
+		RRN:                 dispatcher.SafeString(event.RRN),
+		MerchantNotified:    false,
+		CallbackStatus:      "non_200",
+		WalletStatus:        "FAILED",
+		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
+		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
+		SettlementAmountF:   settlementAmountF,
+		FeeF:                0,
+		FeeGstF:             0,
+		SurchargeF:          0,
+		SurchargeGstF:       0,
+		RefundAmountF:       0,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+
+	filter := bson.M{"txn_id": event.ID}
+	update := bson.M{
+		"$set": bson.M{
+			"wallet_status":       "FAILED",
+			"callback_status":     "non_200",
+			"message":             "Transaction failed upstream before wallet credit",
+			"fee_f":               0.0,
+			"settlement_amount_f": settlementAmountF,
+			"updated_at":          now,
+		},
+		"$setOnInsert": bson.M{
+			"merchant_id":           event.MerchantID,
+			"ref_id":                event.RefID,
+			"reference_no":          record.ReferenceNo,
+			"connector_code":        event.ConnectorCode,
+			"payment_hub_status":    event.Status,
+			"amount":                record.Amount,
+			"currency":              event.Currency,
+			"walletid":              details.WalletID,
+			"userid":                details.UserID,
+			"webhook_url":           details.WebhookURL,
+			"wallet_transaction_id": record.WalletTransactionID,
+			"rrn":                   record.RRN,
+			"merchant_notified":     false,
+			"payer_vpa":             record.PayerVPA,
+			"settlement_status":     record.SettlementStatus,
+			"fee_gst_f":             0.0,
+			"surcharge_f":           0.0,
+			"surcharge_gst_f":       0.0,
+			"refund_amount_f":       0.0,
+			"created_at":            now,
+		},
+	}
+	opts := options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)
+
+	var updatedRecord TransactionRecord
+	err := mgo.transactions.FindOneAndUpdate(ctx, filter, update, opts).Decode(&updatedRecord)
+	if err != nil {
+		slog.Error("[FAST-TRACK] Mongo upsert failed", "txn_id", event.ID, "error", err)
+		return nil, fmt.Errorf("db: SaveFastTrackFailedTransaction (Mongo) failed for txn_id=%s: %w", event.ID, err)
+	}
+
+	if err := InsertTransaction(ctx, updatedRecord); err != nil {
+		slog.Error("[FAST-TRACK] [DB 💾] Cassandra insert failed (non-fatal)", "txn_id", event.ID, "error", err)
+	} else {
+		slog.Info("[FAST-TRACK] [DB 💾] Cassandra insert successful", "txn_id", event.ID)
+	}
+
+	return &updatedRecord, nil
+}
+
 // WalletCallbackPayload is the body received from the wallet service on our callback URL.
 type WalletCallbackPayload struct {
 	TxnID                  string        `json:"txnid"`
@@ -350,7 +425,7 @@ func (f *FlexibleInt64) UnmarshalJSON(b []byte) error {
 }
 
 // UpdateWalletCallback is called when the wallet service POSTs back to our /callback endpoint.
-// It ALWAYS inserts into Cassandra regardless of wallet status.
+// Cassandra is only written on terminal statuses (SUCCESS, COMPLETED, FAILED).
 // Returns the full updated TransactionRecord (so the caller can fire the merchant webhook).
 func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*TransactionRecord, error) {
 	slog.Info("[STEP 4.1] Wallet callback received",
@@ -366,6 +441,11 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 	if cb.WalletStatus == "SUCCESS" || cb.WalletStatus == "COMPLETED" {
 		callbackStatus = "200"
 	}
+
+	// terminal = final state, no more callbacks expected after this
+	isTerminal := cb.WalletStatus == "SUCCESS" ||
+		cb.WalletStatus == "COMPLETED" ||
+		cb.WalletStatus == "FAILED"
 
 	// 1. Update MongoDB with callback result and fetch the merged record atomically
 	filter := bson.M{"txn_id": cb.TxnID}
@@ -394,85 +474,32 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 		"step", "4.1",
 		"txn_id", cb.TxnID,
 		"callback_status", callbackStatus,
-		"wallet_txn_id", walletTxnIDStr,
-	)
-
-	// 3. ALWAYS insert into Cassandra (regardless of wallet status)
-	slog.Info("[STEP 4.1] Inserting into Cassandra (always, regardless of wallet status)",
-		"step", "4.1",
-		"txn_id", cb.TxnID,
 		"wallet_status", cb.WalletStatus,
+		"wallet_txn_id", walletTxnIDStr,
+		"is_terminal", isTerminal,
 	)
-	if err := InsertTransaction(ctx, record); err != nil {
-		slog.Error("[STEP 4.1] Cassandra insert failed (non-fatal)", "step", "4.1", "txn_id", cb.TxnID, "error", err)
+
+	// 2. Only write to Cassandra on terminal status — SUCCESS, COMPLETED, or FAILED
+	if isTerminal {
+		slog.Info("[STEP 4.1] [DB 💾] Terminal status reached — writing final record to Cassandra",
+			"step", "4.1",
+			"txn_id", cb.TxnID,
+			"wallet_status", cb.WalletStatus,
+		)
+		if err := InsertTransaction(ctx, record); err != nil {
+			slog.Error("[STEP 4.1] [DB 💾] Cassandra insert failed (non-fatal)", "step", "4.1", "txn_id", cb.TxnID, "error", err)
+		} else {
+			slog.Info("[STEP 4.1] [DB 💾] Cassandra insert successful — record finalised", "step", "4.1", "txn_id", cb.TxnID)
+		}
 	} else {
-		slog.Info("[STEP 4.1] Cassandra insert successful", "step", "4.1", "txn_id", cb.TxnID)
+		slog.Info("[STEP 4.1] Non-terminal status — skipping Cassandra write",
+			"step", "4.1",
+			"txn_id", cb.TxnID,
+			"wallet_status", cb.WalletStatus,
+		)
 	}
 
 	return &record, nil
 }
 
-// MarkMerchantNotified sets merchant_notified=true after successful webhook delivery.
-// Returns the fully updated TransactionRecord for state reconciliation.
-func MarkMerchantNotified(ctx context.Context, txnID string) (*TransactionRecord, error) {
-	filter := bson.M{"txn_id": txnID}
-	update := bson.M{
-		"$set": bson.M{
-			"merchant_notified": true,
-			"updated_at":        time.Now().UTC(),
-		},
-	}
-	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
 
-	var record TransactionRecord
-	err := mgo.transactions.FindOneAndUpdate(ctx, filter, update, opts).Decode(&record)
-	if err != nil {
-		return nil, fmt.Errorf("db: MarkMerchantNotified failed for txn_id=%s: %w", txnID, err)
-	}
-	slog.Info("[STEP 5] merchant_notified marked true", "step", 5, "txn_id", txnID)
-	return &record, nil
-}
-
-// MarkMerchantNotifiedSkipped sets merchant_notified=true when no webhook URL is configured.
-func MarkMerchantNotifiedSkipped(ctx context.Context, txnID string, reason string) error {
-	filter := bson.M{"txn_id": txnID}
-	update := bson.M{
-		"$set": bson.M{
-			"merchant_notified":        true,
-			"merchant_notified_reason": reason,
-			"updated_at":               time.Now().UTC(),
-		},
-	}
-	_, err := mgo.transactions.UpdateOne(ctx, filter, update)
-	if err != nil {
-		return fmt.Errorf("db: MarkMerchantNotifiedSkipped failed for txn_id=%s: %w", txnID, err)
-	}
-	return nil
-}
-
-// UpdateFeeDetails saves the calculated fees and settlement amount to MongoDB.
-func UpdateFeeDetails(ctx context.Context, txnID string, feeF float64, settlementAmountF float64) error {
-	if mgo == nil {
-		return fmt.Errorf("mongo client is not initialised")
-	}
-
-	filter := bson.M{"txn_id": txnID}
-	update := bson.M{
-		"$set": bson.M{
-			"fee_f":               feeF,
-			"settlement_amount_f": settlementAmountF,
-			"updated_at":          time.Now().UTC(),
-		},
-	}
-
-	res, err := mgo.transactions.UpdateOne(ctx, filter, update)
-	if err != nil {
-		return fmt.Errorf("db: UpdateFeeDetails failed for txn_id=%s: %w", txnID, err)
-	}
-
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("db: UpdateFeeDetails failed, no transaction found for txn_id=%s", txnID)
-	}
-
-	return nil
-}

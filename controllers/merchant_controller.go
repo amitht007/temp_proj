@@ -1,4 +1,4 @@
-﻿package controllers
+package controllers
 
 import (
 	"context"
@@ -66,11 +66,11 @@ func HandleMerchantPush(cfg *config.Config) http.HandlerFunc {
 			"subscription", payload.Subscription,
 		)
 
-		mdbCtx, mdbCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer mdbCancel()
+		fetchCtx, fetchCancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer fetchCancel()
 
 		slog.Info("[MERCHANT OPS 🛍️] [STEP 2] Fetching merchant details", "step", 2, "txn_id", event.ID, "merchant_id", event.MerchantID)
-		details, err := db.FetchMerchantDetails(mdbCtx, event.MerchantID)
+		details, err := db.FetchMerchantDetails(fetchCtx, event.MerchantID)
 		if err != nil {
 			slog.Error("[MERCHANT OPS 🛍️] [STEP 2] Failed to fetch merchant details", "step", 2, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
@@ -78,35 +78,8 @@ func HandleMerchantPush(cfg *config.Config) http.HandlerFunc {
 		}
 		slog.Info("[MERCHANT OPS 🛍️] [STEP 2] Merchant details fetched", "step", 2, "txn_id", event.ID, "webhook_url", details.WebhookURL)
 
-		slog.Info("[MERCHANT OPS 🛍️] [STEP 3] [DB 💾] Saving transaction to MongoDB", "step", 3, "txn_id", event.ID)
-		isNew, err := db.SaveTransaction(mdbCtx, event, details)
-		if err != nil {
-			slog.Error("[MERCHANT OPS 🛍️] [STEP 3] Failed to save transaction", "step", 3, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-
-		if !isNew {
-			slog.Info("[MERCHANT OPS 🛍️] [STEP 3] Transaction already exists, checking merchant_notified", "step", 3, "txn_id", event.ID)
-			existing, fetchErr := db.GetTransaction(r.Context(), event.ID)
-			if fetchErr != nil {
-				slog.Error("[MERCHANT OPS 🛍️] [STEP 3] Failed to fetch existing transaction", "step", 3, "txn_id", event.ID, "error", fetchErr)
-				http.Error(w, "Internal Error", http.StatusInternalServerError)
-				return
-			}
-			if existing != nil && existing.MerchantNotified {
-				slog.Info("[MERCHANT OPS 🛍️] [STEP 3] Merchant already notified. ACKing.", "step", 3, "txn_id", event.ID)
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-			slog.Info("[MERCHANT OPS 🛍️] [STEP 3] Merchant not yet notified, proceeding", "step", 3, "txn_id", event.ID)
-		}
-
 		if details.WebhookURL == "" {
 			slog.Warn("[MERCHANT OPS 🛍️] [STEP 4] No webhook URL configured for merchant, skipping dispatch", "step", 4, "merchant_id", event.MerchantID, "txn_id", event.ID)
-			if err := db.MarkMerchantNotifiedSkipped(r.Context(), event.ID, "no_webhook_url"); err != nil {
-				slog.Error("[MERCHANT OPS 🛍️] [STEP 4] Failed to mark merchant notified as skipped", "step", 4, "txn_id", event.ID, "error", err)
-			}
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -122,23 +95,10 @@ func HandleMerchantPush(cfg *config.Config) http.HandlerFunc {
 			consistentStatus = "success"
 		}
 
-		slog.Info("[MERCHANT OPS 🛍️] [STEP 4] Calling fee management API", "step", 4, "txn_id", event.ID, "original_amount", originalAmt)
-		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		feeResp, calculatedAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, cfg.FeeTriggerURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
-		feeCancel()
-		if err != nil {
-			slog.Error("[MERCHANT OPS 🛍️] [STEP 4] Fee calculation failed", "step", 4, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-		finalAmount = calculatedAmount
-		slog.Info("[MERCHANT OPS 🛍️] [STEP 4] Fee calculated successfully",
+		slog.Info("[MERCHANT OPS 🛍️] [STEP 4] Using original amount (fee API bypassed in merchant ops)",
 			"step", 4,
 			"txn_id", event.ID,
-			"original_amount", originalAmt,
-			"fees", feeResp.Fees,
-			"operation", feeResp.FeesOperation,
-			"settlement_amount", finalAmount,
+			"amount", finalAmount,
 		)
 
 		dispatchCtx, dispatchCancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -165,13 +125,7 @@ func HandleMerchantPush(cfg *config.Config) http.HandlerFunc {
 			slog.Info("[MERCHANT OPS 🛍️] [STEP 4] ACKing message to Pub/Sub (non-retryable error)", "step", 4, "txn_id", event.ID)
 			slog.Info("[MERCHANT OPS 🛍️] [STEP 4] merchant_notified NOT marked true due to non-retryable error", "step", 4, "txn_id", event.ID)
 		} else {
-			slog.Info("[MERCHANT OPS 🛍️] [STEP 4] Merchant webhook dispatched successfully", "step", 4, "txn_id", event.ID)
-			if _, err := db.MarkMerchantNotified(r.Context(), event.ID); err != nil {
-				slog.Error("[MERCHANT OPS 🛍️] [STEP 4] Failed to mark merchant_notified", "txn_id", event.ID, "error", err)
-				http.Error(w, "Internal Error", http.StatusInternalServerError)
-				return
-			}
-			slog.Info("[MERCHANT OPS 🛍️] [STEP 4] merchant_notified marked true", "step", 4, "txn_id", event.ID)
+			slog.Info("[MERCHANT OPS 🛍️] [STEP 4] Merchant webhook dispatched successfully — ACKing", "step", 4, "txn_id", event.ID)
 		}
 
 		w.WriteHeader(http.StatusOK)

@@ -1,0 +1,514 @@
+//go:build ignore
+
+package db
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+
+	"webhook-dispatcher/dispatcher"
+)
+
+// ── Collection names ──────────────────────────────────────────────────────────
+const (
+	ColMerchants    = "merchants"           // onboarding collection — fetched for wallet info & webhook URL
+	ColTransactions = "transactions_status" // audit log for every processed pub/sub message
+)
+
+// ── Structs ───────────────────────────────────────────────────────────────────
+
+// MerchantDetails holds the fields we pull from the onboarding 'merchants'
+// collection. walletId and user_id are fetched from DB.
+// Everything else (rrn, reference_no, etc.) comes from the Pub/Sub event.
+type MerchantDetails struct {
+	WalletIDRaw interface{} `bson:"walletId"`
+	UserIDRaw   interface{} `bson:"user_id"`
+	WebhookURL  string      `bson:"webhook_url"`
+
+	// Populated after decoding
+	WalletID int    `bson:"-"`
+	UserID   string `bson:"-"`
+}
+
+// TransactionRecord is what we insert into the 'transactions_status' collection.
+type TransactionRecord struct {
+	TxnID               string    `bson:"txn_id"                json:"txn_id"`
+	MerchantID          string    `bson:"merchant_id"           json:"merchant_id"`
+	RefID               string    `bson:"ref_id"                json:"ref_id"`
+	ReferenceNo         string    `bson:"reference_no"          json:"reference_no"`
+	ConnectorCode       string    `bson:"connector_code"        json:"connector_code"`
+	PaymentHubStatus    string    `bson:"payment_hub_status"    json:"payment_hub_status"` // "success" from event
+	Amount              string    `bson:"amount"                json:"amount"`
+	Currency            string    `bson:"currency"              json:"currency"`
+	WalletID            int       `bson:"walletid"              json:"walletid"` // from merchants DB
+	UserID              string    `bson:"userid"                json:"userid"`   // from Pub/Sub event
+	WebhookURL          string    `bson:"webhook_url"           json:"webhook_url"`
+	WalletTransactionID string    `bson:"wallet_transaction_id" json:"wallet_transaction_id"` // from Pub/Sub event
+	Message             string    `bson:"message"               json:"message"`
+	RRN                 string    `bson:"rrn"                   json:"rrn"`               // from Pub/Sub event
+	MerchantNotified    bool      `bson:"merchant_notified"     json:"merchant_notified"` // false → true after webhook 2xx
+	CallbackStatus      string    `bson:"callback_status"       json:"callback_status"`   // "" → "200" on success callback
+	WalletStatus        string    `bson:"wallet_status"         json:"wallet_status"`     // raw: SUCCESS / FAILED
+	PayerVPA            string    `bson:"payer_vpa"             json:"payer_vpa"`
+	SettlementStatus    bool      `bson:"settlement_status"     json:"settlement_status"`
+	SettlementAmountF   float64   `bson:"settlement_amount_f"   json:"settlement_amount_f"`
+	FeeF                float64   `bson:"fee_f"                 json:"fee_f"`
+	FeeGstF             float64   `bson:"fee_gst_f"             json:"fee_gst_f"`
+	SurchargeF          float64   `bson:"surcharge_f"           json:"surcharge_f"`
+	SurchargeGstF       float64   `bson:"surcharge_gst_f"       json:"surcharge_gst_f"`
+	RefundAmountF       float64   `bson:"refund_amount_f"       json:"refund_amount_f"`
+	CreatedAt           time.Time `bson:"created_at"            json:"created_at"`
+	UpdatedAt           time.Time `bson:"updated_at"            json:"updated_at"`
+}
+
+// ── DB Client ─────────────────────────────────────────────────────────────────
+
+// Client wraps the mongo.Client and holds collection handles ready for use.
+type Client struct {
+	mongo        *mongo.Client
+	database     string
+	merchants    *mongo.Collection
+	transactions *mongo.Collection
+}
+
+// ── Global DB handles ─────────────────────────────────────────────────────────
+
+var (
+	rdb  *redis.Client // Redis client for transient transactions state
+	onb  *Client // onboarding DB (merchants collection — read-only)
+	cass *CassandraClient
+)
+
+// Init bootstraps the webhook-dispatcher's own Redis connection (transient state).
+// We keep the exact same signature as Mongo to avoid touching main.go.
+// database and certPrefix are ignored.
+func Init(ctx context.Context, secretResourceName string, certPrefix string, database string) error {
+	secret, err := FetchMongoSecret(ctx, secretResourceName)
+	if err != nil {
+		return fmt.Errorf("db.Init(Redis): %w", err)
+	}
+
+	// Assuming secret.Uri holds the Redis connection string
+	opt, err := redis.ParseURL(secret.Uri)
+	if err != nil {
+		return fmt.Errorf("db.Init(Redis): failed to parse redis URL from secret.Uri: %w", err)
+	}
+
+	rdb = redis.NewClient(opt)
+
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		return fmt.Errorf("db.Init(Redis): failed to ping redis: %w", err)
+	}
+
+	slog.Info("db.Init: Redis connected successfully")
+	return nil
+}
+
+// InitOnboarding bootstraps a read-only connection to the onboarding MongoDB
+// (used to look up merchant walletId and webhook_url from the merchants collection).
+func InitOnboarding(ctx context.Context, secretResourceName string, database string) error {
+	if secretResourceName == "" {
+		slog.Warn("db.InitOnboarding: onboarding_db_sm not set, merchant lookups will fail")
+		return nil
+	}
+
+	secret, err := FetchMongoSecret(ctx, secretResourceName)
+	if err != nil {
+		return fmt.Errorf("db.InitOnboarding: %w", err)
+	}
+
+	mongoClient, err := BuildMongoClientFromSecret(ctx, secret, "db.InitOnboarding", "onboarding")
+	if err != nil {
+		return fmt.Errorf("db.InitOnboarding: %w", err)
+	}
+
+	databaseHandle := mongoClient.Database(database)
+	slog.Info("db.InitOnboarding: MongoDB connected successfully", "database", database, "replica_set", secret.ReplSet)
+
+	onb = &Client{
+		mongo:     mongoClient,
+		database:  database,
+		merchants: databaseHandle.Collection(ColMerchants),
+	}
+	return nil
+}
+
+// Close disconnects all DB clients cleanly on shutdown.
+func Close(ctx context.Context) {
+	if rdb != nil {
+		if err := rdb.Close(); err != nil {
+			slog.Error("db.Close: Redis disconnect error", "error", err)
+		} else {
+			slog.Info("db.Close: Redis connection closed")
+		}
+	}
+	if onb != nil {
+		if err := onb.mongo.Disconnect(ctx); err != nil {
+			slog.Error("db.Close: onboarding MongoDB disconnect error", "error", err)
+		} else {
+			slog.Info("db.Close: onboarding MongoDB connection closed")
+		}
+	}
+	if cass != nil {
+		cass.Close()
+	}
+}
+
+// ── Business Logic ────────────────────────────────────────────────────────────
+
+// FetchMerchantDetails queries the onboarding 'merchants' collection by merchant_id.
+// Only fetches walletId and webhook_url — everything else comes from the Pub/Sub event.
+func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetails, error) {
+	slog.Info("[STEP 2] Querying merchants collection", "merchant_id", merchantID)
+
+	if onb == nil {
+		slog.Error("[STEP 2] onboarding DB client is nil — was InitOnboarding called?", "merchant_id", merchantID)
+		return MerchantDetails{}, fmt.Errorf("onboarding DB not initialized")
+	}
+
+	filter := bson.M{"_id": merchantID}
+
+	var details MerchantDetails
+	err := onb.merchants.FindOne(ctx, filter).Decode(&details)
+	if err == mongo.ErrNoDocuments {
+		slog.Warn("[STEP 2] Merchant not found in onboarding collection", "merchant_id", merchantID)
+		return MerchantDetails{}, fmt.Errorf("merchant not found: %s", merchantID)
+	}
+	if err != nil {
+		slog.Error("[STEP 2] FetchMerchantDetails query failed", "merchant_id", merchantID, "error", err)
+		return MerchantDetails{}, fmt.Errorf("db: FetchMerchantDetails query failed for %s: %w", merchantID, err)
+	}
+
+	// ── Parse WalletID into int (handles string, int64, float64 from BSON) ──
+	switch v := details.WalletIDRaw.(type) {
+	case string:
+		details.WalletID, _ = strconv.Atoi(v)
+	case int:
+		details.WalletID = v
+	case int32:
+		details.WalletID = int(v)
+	case int64:
+		details.WalletID = int(v)
+	case float64:
+		details.WalletID = int(v)
+	}
+
+	// ── Parse UserID into string (handles scientific notation e.g. 6.6e+15) ──
+	if details.UserIDRaw != nil {
+		switch v := details.UserIDRaw.(type) {
+		case float64:
+			details.UserID = fmt.Sprintf("%.0f", v)
+		case int, int32, int64:
+			details.UserID = fmt.Sprintf("%d", v)
+		case string:
+			if strings.Contains(v, "e") || strings.Contains(v, "E") {
+				if fv, err := strconv.ParseFloat(v, 64); err == nil {
+					details.UserID = fmt.Sprintf("%.0f", fv)
+				} else {
+					details.UserID = v
+				}
+			} else {
+				details.UserID = v
+			}
+		default:
+			details.UserID = fmt.Sprintf("%v", v)
+		}
+	}
+
+	slog.Info("[STEP 2] Merchant details fetched successfully",
+		"step", 2,
+		"merchant_id", merchantID,
+		"wallet_id", details.WalletID,
+		"user_id", details.UserID,
+		"webhook_url", details.WebhookURL,
+	)
+
+	return details, nil
+}
+
+// GetTransaction fetches a transaction record by txn_id. Used for idempotency checks.
+func GetTransaction(ctx context.Context, txnID string) (*TransactionRecord, error) {
+	key := "txn:" + txnID
+	val, err := rdb.Get(ctx, key).Result()
+	if err == redis.Nil {
+		return nil, nil // not found
+	} else if err != nil {
+		return nil, fmt.Errorf("db: GetTransaction (Redis) failed for txn_id=%s: %w", txnID, err)
+	}
+
+	var record TransactionRecord
+	if err := json.Unmarshal([]byte(val), &record); err != nil {
+		return nil, fmt.Errorf("db: GetTransaction (Redis) json unmarshal failed: %w", err)
+	}
+	return &record, nil
+}
+
+// SaveTransaction inserts a new transaction record into Mongo (idempotent via $setOnInsert).
+// Returns (true, nil) if it was newly inserted, or (false, nil) if it already existed.
+// Data sourcing:
+//   - walletId          → from merchants DB (details.WalletID)
+//   - user_id, rrn, reference_no, wallet_transaction_id → from Pub/Sub event directly
+func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails) (bool, error) {
+	slog.Info("[STEP 3] SaveTransaction called", "step", 3, "txn_id", event.ID)
+
+	now := time.Now().UTC()
+
+	record := TransactionRecord{
+		TxnID:               event.ID,
+		MerchantID:          event.MerchantID,
+		RefID:               event.RefID,
+		ReferenceNo:         dispatcher.SafeString(event.ReferenceNo), // from Pub/Sub event
+		ConnectorCode:       event.ConnectorCode,
+		PaymentHubStatus:    event.Status,         // "success" from event
+		Amount:              string(event.Amount), // FlexibleString → string
+		Currency:            event.Currency,
+		WalletID:            details.WalletID,                  // from merchants DB
+		UserID:              details.UserID,                    // from merchants DB (scientific notation safe)
+		WebhookURL:          details.WebhookURL,                // from merchants DB
+		WalletTransactionID: string(event.WalletTransactionID), // from Pub/Sub event
+		Message:             dispatcher.SafeString(event.Message),
+		RRN:                 dispatcher.SafeString(event.RRN), // from Pub/Sub event
+		MerchantNotified:    false,
+		CallbackStatus:      "",
+		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
+		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
+		SettlementAmountF:   dispatcher.SafeFloat64(event.SettlementAmountF),
+		FeeF:                dispatcher.SafeFloat64(event.FeeF),
+		FeeGstF:             dispatcher.SafeFloat64(event.FeeGstF),
+		SurchargeF:          dispatcher.SafeFloat64(event.SurchargeF),
+		SurchargeGstF:       dispatcher.SafeFloat64(event.SurchargeGstF),
+		RefundAmountF:       dispatcher.SafeFloat64(event.RefundAmountF),
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+
+	recordJSON, err := json.Marshal(record)
+	if err != nil {
+		return false, fmt.Errorf("db: SaveTransaction failed to marshal record: %w", err)
+	}
+
+	key := "txn:" + event.ID
+	// SETNX with 24 hours TTL for idempotency
+	isNew, err := rdb.SetNX(ctx, key, string(recordJSON), 24*time.Hour).Result()
+	if err != nil {
+		slog.Error("[STEP 3] SaveTransaction (Redis) failed", "step", 3, "txn_id", event.ID, "error", err)
+		return false, fmt.Errorf("db: SaveTransaction (Redis) failed for txn_id=%s: %w", event.ID, err)
+	}
+
+	if isNew {
+		slog.Info("[STEP 3] NEW record inserted into Redis",
+			"step", 3,
+			"txn_id", event.ID,
+			"is_new", true,
+		)
+	} else {
+		slog.Info("[STEP 3] Record already exists in Redis (idempotent replay)",
+			"step", 3,
+			"txn_id", event.ID,
+			"is_new", false,
+		)
+	}
+
+	return isNew, nil
+}
+
+// WalletCallbackPayload is the body received from the wallet service on our callback URL.
+type WalletCallbackPayload struct {
+	TxnID                  string        `json:"txnid"`
+	WalletStatus           string        `json:"walletStatus"`
+	WalletStatusDesc       string        `json:"walletStatusDesc"`
+	WalletStatusCode       int           `json:"walletStatusCode"`
+	WalletTransactionID    FlexibleInt64 `json:"walletTransactionID"`
+	ApiWalletTransactionID int64         `json:"apiwalletTransactionID"`
+	UserID                 string        `json:"userid"`
+}
+
+// FlexibleInt64 handles JSON numbers that may come as string or number.
+type FlexibleInt64 int64
+
+func (f *FlexibleInt64) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || string(b) == "null" {
+		*f = 0
+		return nil
+	}
+	// Strip quotes if string
+	s := strings.Trim(string(b), "\"")
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		// Try float → int (handles scientific notation)
+		fv, ferr := strconv.ParseFloat(s, 64)
+		if ferr != nil {
+			return ferr
+		}
+		*f = FlexibleInt64(int64(fv))
+		return nil
+	}
+	*f = FlexibleInt64(v)
+	return nil
+}
+
+// UpdateWalletCallback is called when the wallet service POSTs back to our /callback endpoint.
+// Cassandra is only written on terminal statuses (SUCCESS, COMPLETED, FAILED).
+// Returns the full updated TransactionRecord (so the caller can fire the merchant webhook).
+func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*TransactionRecord, error) {
+	slog.Info("[STEP 4.1] Wallet callback received",
+		"step", "4.1",
+		"txn_id", cb.TxnID,
+		"wallet_status", cb.WalletStatus,
+		"wallet_txn_id", int64(cb.WalletTransactionID),
+	)
+
+	walletTxnIDStr := fmt.Sprintf("%d", int64(cb.WalletTransactionID))
+	now := time.Now().UTC()
+	callbackStatus := "non_200"
+	if cb.WalletStatus == "SUCCESS" || cb.WalletStatus == "COMPLETED" {
+		callbackStatus = "200"
+	}
+
+	// terminal = final state, no more callbacks expected after this
+	isTerminal := cb.WalletStatus == "SUCCESS" ||
+		cb.WalletStatus == "COMPLETED" ||
+		cb.WalletStatus == "FAILED"
+
+	// 1. Update Redis with callback result
+	key := "txn:" + cb.TxnID
+	val, err := rdb.Get(ctx, key).Result()
+	if err == redis.Nil {
+		slog.Warn("[STEP 4.1] txn_id not found in Redis", "step", "4.1", "txn_id", cb.TxnID)
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) read failed for txn_id=%s: %w", cb.TxnID, err)
+	}
+
+	var record TransactionRecord
+	if err := json.Unmarshal([]byte(val), &record); err != nil {
+		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) unmarshal failed: %w", err)
+	}
+
+	record.WalletTransactionID = walletTxnIDStr
+	record.WalletStatus = cb.WalletStatus
+	record.CallbackStatus = callbackStatus
+	record.Message = cb.WalletStatusDesc
+	record.UpdatedAt = now
+
+	recordJSON, _ := json.Marshal(record)
+	if err := rdb.Set(ctx, key, string(recordJSON), 24*time.Hour).Err(); err != nil {
+		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) write failed: %w", err)
+	}
+
+	slog.Info("[STEP 4.1] Redis updated with callback result",
+		"step", "4.1",
+		"txn_id", cb.TxnID,
+		"callback_status", callbackStatus,
+		"wallet_status", cb.WalletStatus,
+		"wallet_txn_id", walletTxnIDStr,
+		"is_terminal", isTerminal,
+	)
+
+	// 2. Only write to Cassandra on terminal status — SUCCESS, COMPLETED, or FAILED
+	if isTerminal {
+		slog.Info("[STEP 4.1] [DB 💾] Terminal status reached — writing final record to Cassandra",
+			"step", "4.1",
+			"txn_id", cb.TxnID,
+			"wallet_status", cb.WalletStatus,
+		)
+		if err := InsertTransaction(ctx, record); err != nil {
+			slog.Error("[STEP 4.1] [DB 💾] Cassandra insert failed (non-fatal)", "step", "4.1", "txn_id", cb.TxnID, "error", err)
+		} else {
+			slog.Info("[STEP 4.1] [DB 💾] Cassandra insert successful — record finalised", "step", "4.1", "txn_id", cb.TxnID)
+		}
+	} else {
+		slog.Info("[STEP 4.1] Non-terminal status — skipping Cassandra write",
+			"step", "4.1",
+			"txn_id", cb.TxnID,
+			"wallet_status", cb.WalletStatus,
+		)
+	}
+
+	return &record, nil
+}
+
+
+
+// MarkMerchantNotified sets merchant_notified=true after successful webhook delivery.
+// Returns the fully updated TransactionRecord for state reconciliation.
+func MarkMerchantNotified(ctx context.Context, txnID string) (*TransactionRecord, error) {
+	key := "txn:" + txnID
+	val, err := rdb.Get(ctx, key).Result()
+	if err != nil {
+		return nil, fmt.Errorf("db: MarkMerchantNotified read failed for txn_id=%s: %w", txnID, err)
+	}
+
+	var record TransactionRecord
+	json.Unmarshal([]byte(val), &record)
+
+	record.MerchantNotified = true
+	record.UpdatedAt = time.Now().UTC()
+
+	recordJSON, _ := json.Marshal(record)
+	rdb.Set(ctx, key, string(recordJSON), 24*time.Hour)
+
+	slog.Info("[STEP 5] merchant_notified marked true", "step", 5, "txn_id", txnID)
+	return &record, nil
+}
+
+// MarkMerchantNotifiedSkipped sets merchant_notified=true when no webhook URL is configured.
+func MarkMerchantNotifiedSkipped(ctx context.Context, txnID string, reason string) error {
+	// Although not heavily used, mapping it cleanly to avoid broken build
+	key := "txn:" + txnID
+	val, err := rdb.Get(ctx, key).Result()
+	if err != nil {
+		return fmt.Errorf("db: MarkMerchantNotifiedSkipped read failed for txn_id=%s: %w", txnID, err)
+	}
+
+	var record TransactionRecord
+	json.Unmarshal([]byte(val), &record)
+
+	record.MerchantNotified = true
+	// merchant_notified_reason doesn't exist on struct, dropping it or can add if strictly needed
+	record.UpdatedAt = time.Now().UTC()
+
+	recordJSON, _ := json.Marshal(record)
+	rdb.Set(ctx, key, string(recordJSON), 24*time.Hour)
+
+	return nil
+}
+
+// UpdateFeeDetails saves the calculated fees and settlement amount to Redis.
+func UpdateFeeDetails(ctx context.Context, txnID string, feeF float64, settlementAmountF float64) error {
+	if rdb == nil {
+		return fmt.Errorf("redis client is not initialised")
+	}
+
+	key := "txn:" + txnID
+	val, err := rdb.Get(ctx, key).Result()
+	if err == redis.Nil {
+		return fmt.Errorf("db: UpdateFeeDetails failed, no transaction found for txn_id=%s", txnID)
+	} else if err != nil {
+		return fmt.Errorf("db: UpdateFeeDetails read failed for txn_id=%s: %w", txnID, err)
+	}
+
+	var record TransactionRecord
+	json.Unmarshal([]byte(val), &record)
+
+	record.FeeF = feeF
+	record.SettlementAmountF = settlementAmountF
+	record.UpdatedAt = time.Now().UTC()
+
+	recordJSON, _ := json.Marshal(record)
+	if err := rdb.Set(ctx, key, string(recordJSON), 24*time.Hour).Err(); err != nil {
+		return fmt.Errorf("db: UpdateFeeDetails write failed for txn_id=%s: %w", txnID, err)
+	}
+
+	return nil
+}

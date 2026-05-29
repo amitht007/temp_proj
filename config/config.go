@@ -1,4 +1,4 @@
-﻿package config
+package config
 
 import (
 	"fmt"
@@ -25,7 +25,6 @@ type Config struct {
 	OnboardingDBSM         string
 	PubSubPublisherTopicID string
 
-	WebhookMaxConcurrent int
 	LogLevel             string
 	LogFormat            string
 
@@ -52,7 +51,6 @@ type envBlock struct {
 	OnboardingDBSM         string `yaml:"onboarding_db_sm"`
 	PubSubPublisherTopicID string `yaml:"pubsub_publisher_topic_id"`
 
-	WebhookMaxConcurrent int    `yaml:"webhook_max_concurrent"`
 	LogLevel             string `yaml:"log_level"`
 	LogFormat            string `yaml:"log_format"`
 }
@@ -141,9 +139,6 @@ func LoadConfig() *Config {
 	// }
 
 	// ── Step 6: apply defaults for optional fields ────────────────────────
-	if block.WebhookMaxConcurrent <= 0 {
-		block.WebhookMaxConcurrent = 10
-	}
 	if block.LogLevel == "" {
 		block.LogLevel = "info"
 	}
@@ -169,7 +164,6 @@ func LoadConfig() *Config {
 		WalletCallbackURL:      block.WalletCallbackURL,
 		MongoDBSM:              block.MongoDBSM,
 		OnboardingDBSM:         block.OnboardingDBSM,
-		WebhookMaxConcurrent:   block.WebhookMaxConcurrent,
 		LogLevel:               block.LogLevel,
 		LogFormat:              block.LogFormat,
 		Endpoints:              endpoints,

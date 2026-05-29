@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"context"
@@ -137,86 +137,82 @@ type PushPayload struct {
 func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *controllers.PublisherClient) {
 	mux := http.NewServeMux()
 
-	path := "/HbtChk"
-	method := "GET"
+	var path, method string
 	if ep, ok := cfg.Endpoints["health_check"]; ok {
-		if ep.Path != "" {
-			path = ep.Path
-		}
-		if ep.Method != "" {
-			method = ep.Method
-		}
+		path = ep.Path
+		method = ep.Method
 	}
-
-	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != method {
-			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		controllers.HealthCheck()(w, r)
-	})
+	if path != "" {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != method {
+				http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			controllers.HealthCheck()(w, r)
+		})
+	} else {
+		slog.Warn("health_check endpoint not configured, route not registered")
+	}
 
 	// ── 1. Push Handler: Wallet Credit ──
-	pushWalletPath := "/mpurse/webhook-dispatcher/api/push/wallet"
-	pushWalletMethod := http.MethodPost
+	var pushWalletPath, pushWalletMethod string
 	if ep, ok := cfg.Endpoints["push_wallet"]; ok {
-		if ep.Path != "" {
-			pushWalletPath = ep.Path
-		}
-		if ep.Method != "" {
-			pushWalletMethod = strings.ToUpper(ep.Method)
-		}
+		pushWalletPath = ep.Path
+		pushWalletMethod = strings.ToUpper(ep.Method)
 	}
 
-	slog.Info("[PUSH] Wallet credit endpoint registered", "path", pushWalletPath, "method", pushWalletMethod)
-	mux.HandleFunc(pushWalletPath, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != pushWalletMethod {
-			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		controllers.HandleWalletPush(cfg, pub)(w, r)
-	})
+	if pushWalletPath != "" {
+		slog.Info("[PUSH] Wallet credit endpoint registered", "path", pushWalletPath, "method", pushWalletMethod)
+		mux.HandleFunc(pushWalletPath, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != pushWalletMethod {
+				http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			controllers.HandleWalletPush(cfg, pub)(w, r)
+		})
+	} else {
+		slog.Warn("push_wallet endpoint not configured, route not registered")
+	}
 
 	// ── 2. Push Handler: Merchant Notify ──
-	pushMerchantPath := "/mpurse/webhook-dispatcher/api/push/merchant"
-	pushMerchantMethod := http.MethodPost
+	var pushMerchantPath, pushMerchantMethod string
 	if ep, ok := cfg.Endpoints["push_merchant"]; ok {
-		if ep.Path != "" {
-			pushMerchantPath = ep.Path
-		}
-		if ep.Method != "" {
-			pushMerchantMethod = strings.ToUpper(ep.Method)
-		}
+		pushMerchantPath = ep.Path
+		pushMerchantMethod = strings.ToUpper(ep.Method)
 	}
 
-	slog.Info("[PUSH] Merchant notify endpoint registered", "path", pushMerchantPath, "method", pushMerchantMethod)
-	mux.HandleFunc(pushMerchantPath, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != pushMerchantMethod {
-			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		controllers.HandleMerchantPush(cfg)(w, r)
-	})
+	if pushMerchantPath != "" {
+		slog.Info("[PUSH] Merchant notify endpoint registered", "path", pushMerchantPath, "method", pushMerchantMethod)
+		mux.HandleFunc(pushMerchantPath, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != pushMerchantMethod {
+				http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			controllers.HandleMerchantPush(cfg)(w, r)
+		})
+	} else {
+		slog.Warn("push_merchant endpoint not configured, route not registered")
+	}
 
-	cbPath := "/mpurse/webhook-dispatcher/api/callback"
-	cbMethod := "POST"
+	var cbPath, cbMethod string
 	if ep, ok := cfg.Endpoints["callback"]; ok {
-		if ep.Path != "" {
-			cbPath = ep.Path
-		}
-		if ep.Method != "" {
-			cbMethod = strings.ToUpper(ep.Method)
-		}
+		cbPath = ep.Path
+		cbMethod = strings.ToUpper(ep.Method)
 	}
 
-	mux.HandleFunc(cbPath, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != cbMethod {
-			slog.Warn("[CALLBACK API 🔔] Rejected due to invalid method", "expected", cbMethod, "got", r.Method)
-			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		controllers.HandleCallback(pub)(w, r)
-	})
+	if cbPath != "" {
+		slog.Info("[CALLBACK API 🔔] Callback endpoint registered", "path", cbPath, "method", cbMethod)
+		mux.HandleFunc(cbPath, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != cbMethod {
+				slog.Warn("[CALLBACK API 🔔] Rejected due to invalid method", "expected", cbMethod, "got", r.Method)
+				http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			controllers.HandleCallback(pub)(w, r)
+		})
+	} else {
+		slog.Warn("callback endpoint not configured, route not registered")
+	}
 
 	srv := &http.Server{
 		Addr:         ":8080",

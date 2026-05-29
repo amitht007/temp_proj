@@ -1,4 +1,4 @@
-﻿package controllers
+package controllers
 
 import (
 	"context"
@@ -52,6 +52,9 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			return
 		}
 
+		dbCtx, dbCancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer dbCancel()
+
 		s := strings.ToLower(event.Status)
 		if s != "success" && s != "failure" && s != "failed" {
 			slog.Info("[WALLET OPS 💸] [STEP 1] Ignoring event with irrelevant status", "txn_id", event.ID, "status", event.Status)
@@ -69,9 +72,10 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			"subscription", payload.Subscription,
 		)
 
-		dbCtx, dbCancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer dbCancel()
+		var originalAmt float64
+		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
 
+		// fetch user_id and stuff from merchants collection
 		slog.Info("[WALLET OPS 💸] [STEP 2] Fetching merchant details", "step", 2, "txn_id", event.ID, "merchant_id", event.MerchantID)
 		details, err := db.FetchMerchantDetails(dbCtx, event.MerchantID)
 		if err != nil {
@@ -81,54 +85,14 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		}
 		slog.Info("[WALLET OPS 💸] [STEP 2] Merchant details fetched", "step", 2, "txn_id", event.ID, "wallet_id", details.WalletID, "user_id", details.UserID)
 
-		slog.Info("[WALLET OPS 💸] [STEP 3] [DB 💾] Saving transaction to MongoDB", "step", 3, "txn_id", event.ID)
-		isNew, err := db.SaveTransaction(dbCtx, event, details)
-		if err != nil {
-			slog.Error("[WALLET OPS 💸] [STEP 3] Failed to save transaction", "step", 3, "txn_id", event.ID, "error", err)
-			http.Error(w, "Internal Error", http.StatusInternalServerError)
-			return
-		}
-
-		if !isNew {
-			slog.Info("[WALLET OPS 💸] [STEP 3] Transaction already exists, checking callback status", "step", 3, "txn_id", event.ID)
-			existing, fetchErr := db.GetTransaction(r.Context(), event.ID)
-			if fetchErr != nil {
-				slog.Error("[WALLET OPS 💸] [STEP 3] Failed to fetch existing transaction", "step", 3, "txn_id", event.ID, "error", fetchErr)
-				http.Error(w, "Internal Error", http.StatusInternalServerError)
-				return
-			}
-			if existing != nil && existing.CallbackStatus == "200" {
-				slog.Info("[WALLET OPS 💸] [STEP 3] Transaction fully processed by wallet. ACKing.", "step", 3, "txn_id", event.ID)
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-			slog.Info("[WALLET OPS 💸] [STEP 3] Transaction exists but not yet processed, proceeding", "step", 3, "txn_id", event.ID)
-		}
-
-		var originalAmt float64
-		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
-
+		//  should the failure handling db call take place here itself to avoid any messy redundant calls later
 		// ── FAST-TRACK FOR FAILED TRANSACTIONS ──
 		if s == "failed" || s == "failure" {
 			slog.Info("[WALLET OPS 💸] [FAST-TRACK] Transaction arrived as failed. Bypassing fee calculation and wallet credit.", "txn_id", event.ID)
 
-			// 1. Update Fee DB with 0 fees, passing through original amount
-			if err := db.UpdateFeeDetails(r.Context(), event.ID, 0, originalAmt); err != nil {
-				slog.Error("[WALLET OPS 💸] [FAST-TRACK] Failed to update fee details for failed transaction", "txn_id", event.ID, "error", err)
-				http.Error(w, "Internal Error", http.StatusInternalServerError)
-				return
-			}
-
-			// 2. Simulate Wallet Callback failure so DB registers the failure correctly
-			fakePayload := db.WalletCallbackPayload{
-				TxnID:            event.ID,
-				WalletStatus:     "FAILED",
-				WalletStatusDesc: "Transaction failed upstream before wallet credit",
-				WalletStatusCode: 500, // generic failure code
-			}
-			record, err := db.UpdateWalletCallback(r.Context(), fakePayload)
+			record, err := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
 			if err != nil {
-				slog.Error("[WALLET OPS 💸] [FAST-TRACK] Failed to update wallet callback for failed transaction", "txn_id", event.ID, "error", err)
+				slog.Error("[WALLET OPS 💸] [FAST-TRACK] Failed to save fast-track failed transaction", "txn_id", event.ID, "error", err)
 				http.Error(w, "Internal Error", http.StatusInternalServerError)
 				return
 			}
@@ -151,7 +115,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 					RRN:                 record.RRN,
 					CallbackStatus:      record.CallbackStatus,
 					MerchantNotified:    record.MerchantNotified,
-					WalletStatus:        fakePayload.WalletStatus,
+					WalletStatus:        record.WalletStatus,
 					PayerVPA:            record.PayerVPA,
 					SettlementStatus:    record.SettlementStatus,
 					SettlementAmountF:   record.SettlementAmountF,
@@ -169,17 +133,17 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			return
 		}
 
-		slog.Info("[WALLET OPS 💸] [STEP 4] Calling fee management API", "step", 4, "txn_id", event.ID, "original_amount", originalAmt)
+		slog.Info("[WALLET OPS 💸] [STEP 3] Calling fee management API", "step", 3, "txn_id", event.ID, "original_amount", originalAmt)
 		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
 		feeResp, finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, cfg.FeeTriggerURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
 		feeCancel()
 		if err != nil {
-			slog.Error("[WALLET OPS 💸] [STEP 4] Fee calculation failed", "step", 4, "txn_id", event.ID, "error", err)
+			slog.Error("[WALLET OPS 💸] [STEP 3] Fee calculation failed", "step", 3, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
 			return
 		}
-		slog.Info("[WALLET OPS 💸] [STEP 4] Fee calculated successfully",
-			"step", 4,
+		slog.Info("[WALLET OPS 💸] [STEP 3] Fee calculated successfully",
+			"step", 3,
 			"txn_id", event.ID,
 			"original_amount", originalAmt,
 			"fees", feeResp.Fees,
@@ -187,12 +151,15 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			"settlement_amount", finalAmount,
 		)
 
-		if err := db.UpdateFeeDetails(r.Context(), event.ID, feeResp.Fees, finalAmount); err != nil {
-			slog.Error("[WALLET OPS 💸] [STEP 4] Failed to [DB 💾] update fee details in DB", "step", 4, "txn_id", event.ID, "error", err)
+		// save to mongodb — fee is already known so we write everything in one shot
+		slog.Info("[WALLET OPS 💸] [STEP 4] [DB 💾] Saving transaction to MongoDB (with fee)", "step", 4, "txn_id", event.ID)
+		_, err = db.SaveTransaction(dbCtx, event, details, feeResp.Fees, finalAmount)
+		if err != nil {
+			slog.Error("[WALLET OPS 💸] [STEP 4] Failed to save transaction", "step", 4, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
 			return
 		}
-		slog.Info("[WALLET OPS 💸] [STEP 4] Fee [DB 💾] details persisted to MongoDB", "step", 4, "txn_id", event.ID)
+		slog.Info("[WALLET OPS 💸] [STEP 4] [DB 💾] Transaction saved with fee in one write", "step", 4, "txn_id", event.ID)
 
 		slog.Info("[WALLET OPS 💸] [STEP 5] Firing wallet credit request",
 			"step", 5,
