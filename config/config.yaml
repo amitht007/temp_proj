@@ -8,7 +8,7 @@ endpoints:
     method: "GET"
     # callback wallet mention
   callback:
-    path: "/mpurse/webhook-dispatcher/api/wallet-callback"
+    path: "/mpurse/webhook-dispatcher/api/callback"
     method: "POST"
   push_wallet:
     path: "/mpurse/webhook-dispatcher/api/push/wallet"
@@ -40,7 +40,7 @@ dev:
   internal_wallet_url: "https://internal-wallet-service.local/credit"
 
   # URL that the wallet service calls back on after crediting
-  wallet_callback_url: "https://api-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/wallet-callback"
+  wallet_callback_url: "https://api-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
 
   
 
@@ -91,13 +91,13 @@ uat:
   # internal_wallet_url: "https://services-uat-mpurse.txninfra.com/mpurse/wallet2/doCredit"
   internal_wallet_url: "http://wallet2-ack.mpurse-uat.svc.cluster.local:8080/mpurse/wallet2/doCredit"
 
-  wallet_callback_url: "https://services-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/wallet-callback"
+  wallet_callback_url: "https://services-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
   fee_mgmt_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/InsertTxNFeeReport"
   # to trigger the fee service so that when hitting the mgmt_url doesn't mess up
   fee_trigger_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/fetchApplicableFees"
 
-  # MongoDB — isu_mpurse_db (read/write) for transactions_status collection
-  mongo_db_sm: "projects/88933821705/secrets/mongo-mn_mpurse_webhook_dispatcher_go_redev_uat_rw-user/versions/latest"
+  # Redis — swapped in place of MongoDB
+  mongo_db_sm: "projects/88933821705/secrets/redis-uat-rd_mpurse_super_switch_redev_rust_uat_rw-user/versions/latest"
 
   # MongoDB — isu_mpurse_onboarding_db (read-write, merchant lookup) for merchants collection
   onboarding_db_sm: "projects/88933821705/secrets/mongo-uat-mn_mpurse_user_onboarding_node_redev_uat_rw-user/versions/latest"
@@ -120,7 +120,8 @@ dc:
 
   # Updated to production URLs
   internal_wallet_url: "https://services-mpurse.txninfra.com/mpurse/wallet2/doCredit" 
-  wallet_callback_url: "https://api-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/wallet-callback"
+  wallet_callback_url: "https://api-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
+  fee_mgmt_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/InsertTxNFeeReport"
 
   fee_trigger_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/fetchApplicableFees"
 

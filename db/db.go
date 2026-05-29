@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
@@ -81,32 +84,119 @@ type Client struct {
 // ── Global DB handles ─────────────────────────────────────────────────────────
 
 var (
-	mgo  *Client // webhook-dispatcher's own DB (transactions collection)
+	rdb  redis.UniversalClient // Redis client for transient transactions state
 	onb  *Client // onboarding DB (merchants collection — read-only)
 	cass *CassandraClient
 )
 
-// Init bootstraps the webhook-dispatcher's own MongoDB connection (transactions).
+// redisSecret mirrors the JSON stored in GCP Secret Manager for Redis.
+// Field names match the Rust equivalent exactly:
+//
+//	{ "ip": "...", "port": "6379", "username": "...", "password": "...",
+//	  "ca": "<PEM>", "tls": "<PEM client cert>", "key": "<PEM client key>" }
+type redisSecret struct {
+	IP       string `json:"ip"`
+	Port     string `json:"port"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	CA       string `json:"ca"`  // PEM — CA cert
+	TLS      string `json:"tls"` // PEM — client cert
+	Key      string `json:"key"` // PEM — client private key
+}
+
+// Init bootstraps the webhook-dispatcher's own Redis connection (transient state).
+// Mirrors the Rust build_client() approach:
+//   - Fetches a single SM secret JSON containing ip, port, username, password,
+//     ca (PEM), tls (PEM client cert), key (PEM client key).
+//   - Builds an mTLS config directly from the PEM strings in memory — no cert files.
+//   - Uses UniversalClient so it works on both standalone and cluster Redis.
+//
+// The certPrefix and database params are ignored (kept to match main.go call site).
 func Init(ctx context.Context, secretResourceName string, certPrefix string, database string) error {
-	secret, err := FetchMongoSecret(ctx, secretResourceName)
+	slog.Info("[Redis] Fetching TLS credentials from Secret Manager", "secret", secretResourceName)
+
+	raw, err := FetchGCPSecretRaw(ctx, secretResourceName)
 	if err != nil {
-		return fmt.Errorf("db.Init: %w", err)
+		return fmt.Errorf("db.Init(Redis): SM fetch failed: %w", err)
 	}
 
-	mongoClient, err := BuildMongoClientFromSecret(ctx, secret, "db.Init", certPrefix)
-	if err != nil {
-		return fmt.Errorf("db.Init: %w", err)
+	var s redisSecret
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return fmt.Errorf("db.Init(Redis): failed to parse SM secret JSON: %w", err)
 	}
 
-	databaseHandle := mongoClient.Database(database)
-	slog.Info("db.Init: MongoDB connected successfully", "database", database, "replica_set", secret.ReplSet)
-
-	mgo = &Client{
-		mongo:        mongoClient,
-		database:     database,
-		merchants:    databaseHandle.Collection(ColMerchants),
-		transactions: databaseHandle.Collection(ColTransactions),
+	// Resolve host and port
+	host := s.IP
+	if host == "" {
+		host = "127.0.0.1"
 	}
+	port := s.Port
+	if port == "" {
+		port = "6379"
+	}
+
+	// Support comma-separated IPs (cluster) or a single IP (standalone)
+	rawHosts := strings.Split(host, ",")
+	var addrs []string
+	for _, h := range rawHosts {
+		h = strings.TrimSpace(h)
+		if h != "" {
+			addrs = append(addrs, fmt.Sprintf("%s:%s", h, port))
+		}
+	}
+	if len(addrs) == 0 {
+		return fmt.Errorf("db.Init(Redis): no valid Redis addresses found in SM secret")
+	}
+
+	// Build TLS from inline PEM strings (no cert files on disk)
+	var tlsConfig *tls.Config
+	hasTLS := s.CA != "" || s.TLS != ""
+	if hasTLS {
+		slog.Info("[Redis] Configuring mTLS from SM secret",
+			"has_ca", s.CA != "",
+			"has_client_cert", s.TLS != "",
+			"has_client_key", s.Key != "",
+		)
+
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+
+		if s.CA != "" {
+			caPool := x509.NewCertPool()
+			if !caPool.AppendCertsFromPEM([]byte(s.CA)) {
+				return fmt.Errorf("db.Init(Redis): failed to parse CA cert PEM from SM secret")
+			}
+			tlsConfig.RootCAs = caPool
+		}
+
+		if s.TLS != "" && s.Key != "" {
+			clientCert, err := tls.X509KeyPair([]byte(s.TLS), []byte(s.Key))
+			if err != nil {
+				return fmt.Errorf("db.Init(Redis): failed to load client cert/key from SM secret: %w", err)
+			}
+			tlsConfig.Certificates = []tls.Certificate{clientCert}
+		}
+	} else {
+		slog.Warn("[Redis] No TLS certs in SM secret — connecting without TLS")
+	}
+
+	opts := &redis.UniversalOptions{
+		Addrs:     addrs,
+		Username:  s.Username,
+		Password:  s.Password,
+		TLSConfig: tlsConfig,
+	}
+
+	rdb = redis.NewUniversalClient(opts)
+
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		return fmt.Errorf("db.Init(Redis): failed to ping Redis: %w", err)
+	}
+
+	slog.Info("[Redis] Connected successfully",
+		"addrs", addrs,
+		"user", s.Username,
+		"tls", hasTLS,
+	)
 	return nil
 }
 
@@ -139,13 +229,13 @@ func InitOnboarding(ctx context.Context, secretResourceName string, database str
 	return nil
 }
 
-// Close disconnects all MongoDB clients cleanly on shutdown.
+// Close disconnects all DB clients cleanly on shutdown.
 func Close(ctx context.Context) {
-	if mgo != nil {
-		if err := mgo.mongo.Disconnect(ctx); err != nil {
-			slog.Error("db.Close: MongoDB disconnect error", "error", err)
+	if rdb != nil {
+		if err := rdb.Close(); err != nil {
+			slog.Error("db.Close: Redis disconnect error", "error", err)
 		} else {
-			slog.Info("db.Close: transactions MongoDB connection closed")
+			slog.Info("db.Close: Redis connection closed")
 		}
 	}
 	if onb != nil {
@@ -234,9 +324,8 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 
 
 // SaveTransaction inserts a new transaction record into Mongo (idempotent via $setOnInsert).
-// Returns (true, nil) if it was newly inserted, or (false, nil) if it already existed.
-// Fee API is called BEFORE this function so the complete record (including fee) is written
-// in a single atomic upsert — no follow-up UpdateFeeDetails call needed.
+// SaveTransaction inserts a new transaction record into Redis.
+// Fee API is called BEFORE this function so the complete record (including fee) is written.
 func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails, feeF float64, settlementAmountF float64) (bool, error) {
 	slog.Info("[STEP 3] SaveTransaction called", "step", 3, "txn_id", event.ID)
 
@@ -251,12 +340,12 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		PaymentHubStatus:    event.Status,         // "success" from event
 		Amount:              string(event.Amount), // FlexibleString → string
 		Currency:            event.Currency,
-		WalletID:            details.WalletID,
-		UserID:              details.UserID,
-		WebhookURL:          details.WebhookURL,
-		WalletTransactionID: string(event.WalletTransactionID),
+		WalletID:            details.WalletID,                  // from merchants DB
+		UserID:              details.UserID,                    // from merchants DB (scientific notation safe)
+		WebhookURL:          details.WebhookURL,                // from merchants DB
+		WalletTransactionID: string(event.WalletTransactionID), // from Pub/Sub event
 		Message:             dispatcher.SafeString(event.Message),
-		RRN:                 dispatcher.SafeString(event.RRN),
+		RRN:                 dispatcher.SafeString(event.RRN), // from Pub/Sub event
 		MerchantNotified:    false,
 		CallbackStatus:      "",
 		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
@@ -271,27 +360,27 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		UpdatedAt:           now,
 	}
 
-	filter := bson.M{"txn_id": event.ID}
-	update := bson.M{"$setOnInsert": record}
-	opts := options.Update().SetUpsert(true)
-
-	res, err := mgo.transactions.UpdateOne(ctx, filter, update, opts)
+	recordJSON, err := json.Marshal(record)
 	if err != nil {
-		slog.Error("[STEP 3] SaveTransaction (Mongo) failed", "step", 3, "txn_id", event.ID, "error", err)
-		return false, fmt.Errorf("db: SaveTransaction (Mongo) failed for txn_id=%s: %w", event.ID, err)
+		return false, fmt.Errorf("db: SaveTransaction failed to marshal record: %w", err)
 	}
 
-	isNew := res.UpsertedCount > 0
+	key := "webhook:txn:" + event.ID
+	// SETNX with 30 minutes TTL for idempotency
+	isNew, err := rdb.SetNX(ctx, key, string(recordJSON), 30*time.Minute).Result()
+	if err != nil {
+		slog.Error("[STEP 3] SaveTransaction (Redis) failed", "step", 3, "txn_id", event.ID, "error", err)
+		return false, fmt.Errorf("db: SaveTransaction (Redis) failed for txn_id=%s: %w", event.ID, err)
+	}
+
 	if isNew {
-		recordJSON, _ := json.Marshal(record)
-		slog.Info("[STEP 3] NEW record inserted into MongoDB",
+		slog.Info("[STEP 3] NEW record inserted into Redis",
 			"step", 3,
 			"txn_id", event.ID,
 			"is_new", true,
-			"record", string(recordJSON),
 		)
 	} else {
-		slog.Info("[STEP 3] Record already exists in MongoDB (idempotent replay)",
+		slog.Info("[STEP 3] Record already exists in Redis (idempotent replay)",
 			"step", 3,
 			"txn_id", event.ID,
 			"is_new", false,
@@ -299,94 +388,6 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 	}
 
 	return isNew, nil
-}
-
-// SaveFastTrackFailedTransaction inserts or updates a transaction in MongoDB with all the correct failed state
-// and writes it to Cassandra in one go, avoiding redundant database updates.
-func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails, settlementAmountF float64) (*TransactionRecord, error) {
-	slog.Info("[FAST-TRACK] SaveFastTrackFailedTransaction called", "txn_id", event.ID)
-
-	now := time.Now().UTC()
-
-	record := TransactionRecord{
-		TxnID:               event.ID,
-		MerchantID:          event.MerchantID,
-		RefID:               event.RefID,
-		ReferenceNo:         dispatcher.SafeString(event.ReferenceNo),
-		ConnectorCode:       event.ConnectorCode,
-		PaymentHubStatus:    event.Status,
-		Amount:              string(event.Amount),
-		Currency:            event.Currency,
-		WalletID:            details.WalletID,
-		UserID:              details.UserID,
-		WebhookURL:          details.WebhookURL,
-		WalletTransactionID: string(event.WalletTransactionID),
-		Message:             "Transaction failed upstream before wallet credit",
-		RRN:                 dispatcher.SafeString(event.RRN),
-		MerchantNotified:    false,
-		CallbackStatus:      "non_200",
-		WalletStatus:        "FAILED",
-		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
-		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
-		SettlementAmountF:   settlementAmountF,
-		FeeF:                0,
-		FeeGstF:             0,
-		SurchargeF:          0,
-		SurchargeGstF:       0,
-		RefundAmountF:       0,
-		CreatedAt:           now,
-		UpdatedAt:           now,
-	}
-
-	filter := bson.M{"txn_id": event.ID}
-	update := bson.M{
-		"$set": bson.M{
-			"wallet_status":       "FAILED",
-			"callback_status":     "non_200",
-			"message":             "Transaction failed upstream before wallet credit",
-			"fee_f":               0.0,
-			"settlement_amount_f": settlementAmountF,
-			"updated_at":          now,
-		},
-		"$setOnInsert": bson.M{
-			"merchant_id":           event.MerchantID,
-			"ref_id":                event.RefID,
-			"reference_no":          record.ReferenceNo,
-			"connector_code":        event.ConnectorCode,
-			"payment_hub_status":    event.Status,
-			"amount":                record.Amount,
-			"currency":              event.Currency,
-			"walletid":              details.WalletID,
-			"userid":                details.UserID,
-			"webhook_url":           details.WebhookURL,
-			"wallet_transaction_id": record.WalletTransactionID,
-			"rrn":                   record.RRN,
-			"merchant_notified":     false,
-			"payer_vpa":             record.PayerVPA,
-			"settlement_status":     record.SettlementStatus,
-			"fee_gst_f":             0.0,
-			"surcharge_f":           0.0,
-			"surcharge_gst_f":       0.0,
-			"refund_amount_f":       0.0,
-			"created_at":            now,
-		},
-	}
-	opts := options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)
-
-	var updatedRecord TransactionRecord
-	err := mgo.transactions.FindOneAndUpdate(ctx, filter, update, opts).Decode(&updatedRecord)
-	if err != nil {
-		slog.Error("[FAST-TRACK] Mongo upsert failed", "txn_id", event.ID, "error", err)
-		return nil, fmt.Errorf("db: SaveFastTrackFailedTransaction (Mongo) failed for txn_id=%s: %w", event.ID, err)
-	}
-
-	if err := InsertTransaction(ctx, updatedRecord); err != nil {
-		slog.Error("[FAST-TRACK] [DB 💾] Cassandra insert failed (non-fatal)", "txn_id", event.ID, "error", err)
-	} else {
-		slog.Info("[FAST-TRACK] [DB 💾] Cassandra insert successful", "txn_id", event.ID)
-	}
-
-	return &updatedRecord, nil
 }
 
 // WalletCallbackPayload is the body received from the wallet service on our callback URL.
@@ -447,30 +448,33 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 		cb.WalletStatus == "COMPLETED" ||
 		cb.WalletStatus == "FAILED"
 
-	// 1. Update MongoDB with callback result and fetch the merged record atomically
-	filter := bson.M{"txn_id": cb.TxnID}
-	update := bson.M{
-		"$set": bson.M{
-			"wallet_transaction_id": walletTxnIDStr,
-			"wallet_status":         cb.WalletStatus,
-			"callback_status":       callbackStatus,
-			"message":               cb.WalletStatusDesc,
-			"updated_at":            now,
-		},
+	// 1. Update Redis with callback result
+	key := "webhook:txn:" + cb.TxnID
+	val, err := rdb.Get(ctx, key).Result()
+	if err == redis.Nil {
+		slog.Warn("[STEP 4.1] txn_id not found in Redis", "step", "4.1", "txn_id", cb.TxnID)
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) read failed for txn_id=%s: %w", cb.TxnID, err)
 	}
-	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
 
 	var record TransactionRecord
-	err := mgo.transactions.FindOneAndUpdate(ctx, filter, update, opts).Decode(&record)
-	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			slog.Warn("[STEP 4.1] txn_id not found in MongoDB", "step", "4.1", "txn_id", cb.TxnID)
-			return nil, nil
-		}
-		return nil, fmt.Errorf("db: UpdateWalletCallback (Mongo) failed for txn_id=%s: %w", cb.TxnID, err)
+	if err := json.Unmarshal([]byte(val), &record); err != nil {
+		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) unmarshal failed: %w", err)
 	}
 
-	slog.Info("[STEP 4.1] MongoDB updated with callback result",
+	record.WalletTransactionID = walletTxnIDStr
+	record.WalletStatus = cb.WalletStatus
+	record.CallbackStatus = callbackStatus
+	record.Message = cb.WalletStatusDesc
+	record.UpdatedAt = now
+
+	recordJSON, _ := json.Marshal(record)
+	if err := rdb.Set(ctx, key, string(recordJSON), 30*time.Minute).Err(); err != nil {
+		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) write failed: %w", err)
+	}
+
+	slog.Info("[STEP 4.1] Redis updated with callback result",
 		"step", "4.1",
 		"txn_id", cb.TxnID,
 		"callback_status", callbackStatus,
@@ -502,4 +506,52 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 	return &record, nil
 }
 
+
+
+
+
+// SaveFastTrackFailedTransaction skips Redis completely and writes the failed transaction directly to Cassandra.
+func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails, settlementAmountF float64) (*TransactionRecord, error) {
+	slog.Info("[FAST-TRACK] SaveFastTrackFailedTransaction called", "txn_id", event.ID)
+
+	now := time.Now().UTC()
+
+	record := TransactionRecord{
+		TxnID:               event.ID,
+		MerchantID:          event.MerchantID,
+		RefID:               event.RefID,
+		ReferenceNo:         dispatcher.SafeString(event.ReferenceNo),
+		ConnectorCode:       event.ConnectorCode,
+		PaymentHubStatus:    event.Status,
+		Amount:              string(event.Amount),
+		Currency:            event.Currency,
+		WalletID:            details.WalletID,
+		UserID:              details.UserID,
+		WebhookURL:          details.WebhookURL,
+		WalletTransactionID: string(event.WalletTransactionID),
+		Message:             "Transaction failed upstream before wallet credit",
+		RRN:                 dispatcher.SafeString(event.RRN),
+		MerchantNotified:    false,
+		CallbackStatus:      "non_200",
+		WalletStatus:        "FAILED",
+		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
+		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
+		SettlementAmountF:   settlementAmountF,
+		FeeF:                0,
+		FeeGstF:             0,
+		SurchargeF:          0,
+		SurchargeGstF:       0,
+		RefundAmountF:       0,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+
+	if err := InsertTransaction(ctx, record); err != nil {
+		slog.Error("[FAST-TRACK] [DB ??] Cassandra insert failed (non-fatal)", "txn_id", event.ID, "error", err)
+	} else {
+		slog.Info("[FAST-TRACK] [DB ??] Cassandra insert successful", "txn_id", event.ID)
+	}
+
+	return &record, nil
+}
 
