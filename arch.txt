@@ -1,4 +1,0 @@
-1. pubusb se payload
-2. db-1 fetch data from merchants collection
-3. db-2 fetch save the clubbed data into mongo transaction status collection
-4. 

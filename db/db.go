@@ -364,8 +364,8 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 	}
 
 	key := "webhook:txn:" + event.ID
-	// SETNX with 30 minutes TTL for idempotency
-	isNew, err := rdb.SetNX(ctx, key, string(recordJSON), 30*time.Minute).Result()
+	// SETNX with 7 days TTL for idempotency (matching Pub/Sub message retention)
+	isNew, err := rdb.SetNX(ctx, key, string(recordJSON), 7*24*time.Hour).Result()
 	if err != nil {
 		slog.Error("[STEP 3] SaveTransaction (Redis) failed", "step", 3, "txn_id", event.ID, "error", err)
 		return false, fmt.Errorf("db: SaveTransaction (Redis) failed for txn_id=%s: %w", event.ID, err)
@@ -468,7 +468,7 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 	record.UpdatedAt = now
 
 	recordJSON, _ := json.Marshal(record)
-	if err := rdb.Set(ctx, key, string(recordJSON), 30*time.Minute).Err(); err != nil {
+	if err := rdb.Set(ctx, key, string(recordJSON), 7*24*time.Hour).Err(); err != nil {
 		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) write failed: %w", err)
 	}
 

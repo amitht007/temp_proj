@@ -54,7 +54,7 @@ func main() {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 
-	// ── 4. Initialize Database Connection ───────────────────────────────
+	// ── 4. Initialize Database Connection  ───────────────────────────────
 	if cfg.MongoDBSM != "" {
 		err := db.Init(ctx, cfg.MongoDBSM, "webhook-dispatcher", "isu_mpurse_db")
 		if err != nil {
