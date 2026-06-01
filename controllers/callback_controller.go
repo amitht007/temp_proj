@@ -188,7 +188,7 @@ func HandleCallback(pub *PublisherClient) http.HandlerFunc {
 			RefID:               record.RefID,
 			ReferenceNo:         record.ReferenceNo,
 			ConnectorCode:       record.ConnectorCode,
-			Amount:              fmt.Sprintf("%.2f", record.SettlementAmountF),
+			Amount:              record.Amount,
 			Currency:            record.Currency,
 			WalletID:            record.WalletID,
 			UserID:              record.UserID,

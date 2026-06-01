@@ -348,7 +348,7 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		CallbackStatus:      "",
 		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
 		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
-		SettlementAmountF:   dispatcher.SafeFloat64(event.SettlementAmountF),
+		SettlementAmountF:   settlementAmountF,
 		FeeF:                feeF,
 		FeeGstF:             dispatcher.SafeFloat64(event.FeeGstF),
 		SurchargeF:          dispatcher.SafeFloat64(event.SurchargeF),
