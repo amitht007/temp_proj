@@ -377,6 +377,13 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 			"txn_id", event.ID,
 			"is_new", true,
 		)
+		
+		// ── Write initial state to Cassandra as a fallback ──
+		if err := InsertTransaction(ctx, record); err != nil {
+			slog.Error("[STEP 3] [DB 💾] Cassandra initial insert failed (non-fatal)", "txn_id", event.ID, "error", err)
+		} else {
+			slog.Info("[STEP 3] [DB 💾] Cassandra initial insert successful", "txn_id", event.ID)
+		}
 	} else {
 		slog.Info("[STEP 3] Record already exists in Redis (idempotent replay)",
 			"step", 3,
@@ -446,19 +453,33 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 		cb.WalletStatus == "COMPLETED" ||
 		cb.WalletStatus == "FAILED"
 
-	// 1. Update Redis with callback result
+	// 1. Fetch from Redis (Fast Path)
 	key := "webhook:txn:" + cb.TxnID
 	val, err := rdb.Get(ctx, key).Result()
-	if err == redis.Nil {
-		slog.Warn("[STEP 4.1] txn_id not found in Redis", "step", "4.1", "txn_id", cb.TxnID)
-		return nil, nil
-	} else if err != nil {
-		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) read failed for txn_id=%s: %w", cb.TxnID, err)
-	}
 
 	var record TransactionRecord
-	if err := json.Unmarshal([]byte(val), &record); err != nil {
-		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) unmarshal failed: %w", err)
+	var fromRedis bool
+
+	if err == redis.Nil {
+		slog.Warn("[STEP 4.1] txn_id not found in Redis, falling back to Cassandra", "step", "4.1", "txn_id", cb.TxnID)
+		
+		cassRecord, cassErr := GetTransaction(ctx, cb.TxnID)
+		if cassErr != nil {
+			return nil, fmt.Errorf("db: UpdateWalletCallback (Cassandra fallback) failed for txn_id=%s: %w", cb.TxnID, cassErr)
+		}
+		if cassRecord == nil {
+			slog.Warn("[STEP 4.1] txn_id not found in Cassandra either", "step", "4.1", "txn_id", cb.TxnID)
+			return nil, nil
+		}
+		record = *cassRecord
+		fromRedis = false
+	} else if err != nil {
+		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) read failed for txn_id=%s: %w", cb.TxnID, err)
+	} else {
+		if err := json.Unmarshal([]byte(val), &record); err != nil {
+			return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) unmarshal failed: %w", err)
+		}
+		fromRedis = true
 	}
 
 	record.WalletTransactionID = walletTxnIDStr
@@ -467,38 +488,52 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 	record.Message = cb.WalletStatusDesc
 	record.UpdatedAt = now
 
-	recordJSON, _ := json.Marshal(record)
-	if err := rdb.Set(ctx, key, string(recordJSON), 7*24*time.Hour).Err(); err != nil {
-		return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) write failed: %w", err)
-	}
+	// 2. Write to storage
+	if fromRedis {
+		// Happy Path: update Redis
+		recordJSON, _ := json.Marshal(record)
+		if err := rdb.Set(ctx, key, string(recordJSON), 7*24*time.Hour).Err(); err != nil {
+			return nil, fmt.Errorf("db: UpdateWalletCallback (Redis) write failed: %w", err)
+		}
 
-	slog.Info("[STEP 4.1] Redis updated with callback result",
-		"step", "4.1",
-		"txn_id", cb.TxnID,
-		"callback_status", callbackStatus,
-		"wallet_status", cb.WalletStatus,
-		"wallet_txn_id", walletTxnIDStr,
-		"is_terminal", isTerminal,
-	)
-
-	// 2. Only write to Cassandra on terminal status — SUCCESS, COMPLETED, or FAILED
-	if isTerminal {
-		slog.Info("[STEP 4.1] [DB 💾] Terminal status reached — writing final record to Cassandra",
+		slog.Info("[STEP 4.1] Redis updated with callback result",
 			"step", "4.1",
 			"txn_id", cb.TxnID,
+			"callback_status", callbackStatus,
 			"wallet_status", cb.WalletStatus,
+			"wallet_txn_id", walletTxnIDStr,
+			"is_terminal", isTerminal,
 		)
-		if err := InsertTransaction(ctx, record); err != nil {
-			slog.Error("[STEP 4.1] [DB 💾] Cassandra insert failed (non-fatal)", "step", "4.1", "txn_id", cb.TxnID, "error", err)
+
+		if isTerminal {
+			slog.Info("[STEP 4.1] [DB 💾] Terminal status reached — writing final record to Cassandra",
+				"step", "4.1",
+				"txn_id", cb.TxnID,
+				"wallet_status", cb.WalletStatus,
+			)
+			if err := InsertTransaction(ctx, record); err != nil {
+				slog.Error("[STEP 4.1] [DB 💾] Cassandra insert failed (non-fatal)", "step", "4.1", "txn_id", cb.TxnID, "error", err)
+			} else {
+				slog.Info("[STEP 4.1] [DB 💾] Cassandra insert successful — record finalised", "step", "4.1", "txn_id", cb.TxnID)
+			}
 		} else {
-			slog.Info("[STEP 4.1] [DB 💾] Cassandra insert successful — record finalised", "step", "4.1", "txn_id", cb.TxnID)
+			slog.Info("[STEP 4.1] Non-terminal status — skipping Cassandra write", "step", "4.1", "txn_id", cb.TxnID)
 		}
 	} else {
-		slog.Info("[STEP 4.1] Non-terminal status — skipping Cassandra write",
+		// Fallback Path: Write directly to Cassandra, ignore Redis entirely
+		slog.Info("[STEP 4.1] Cassandra fallback triggered — writing directly to Cassandra",
 			"step", "4.1",
 			"txn_id", cb.TxnID,
+			"callback_status", callbackStatus,
 			"wallet_status", cb.WalletStatus,
+			"wallet_txn_id", walletTxnIDStr,
+			"is_terminal", isTerminal,
 		)
+		if err := InsertTransaction(ctx, record); err != nil {
+			slog.Error("[STEP 4.1] [DB 💾] Cassandra fallback insert failed (non-fatal)", "step", "4.1", "txn_id", cb.TxnID, "error", err)
+		} else {
+			slog.Info("[STEP 4.1] [DB 💾] Cassandra fallback insert successful", "step", "4.1", "txn_id", cb.TxnID)
+		}
 	}
 
 	return &record, nil

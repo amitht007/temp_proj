@@ -1,4 +1,4 @@
-﻿package db
+package db
 
 import (
 	"context"
@@ -259,4 +259,68 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 	}
 
 	return nil
+}
+
+// GetTransaction retrieves a transaction by ID from the isu_mpurse_db.payments table.
+// Acts as a fallback when Redis drops the transient record.
+func GetTransaction(ctx context.Context, txnID string) (*TransactionRecord, error) {
+	if cass == nil {
+		return nil, fmt.Errorf("cassandra client not initialized")
+	}
+
+	query := `
+		SELECT
+			id, merchant_id, connector_code, reference_no, ref_id,
+			amount, currency, status, message, created_at, updated_at,
+			rrn, user_id, wallet_id, wallet_transaction_id,
+			payer_vpa, settlement_status, settlement_amount_f,
+			fee_f, fee_gst_f, surcharge_f, surcharge_gst_f, refund_amount_f
+		FROM isu_mpurse_db.payments
+		WHERE id = ? LIMIT 1
+	`
+
+	var record TransactionRecord
+	var amountFloat float64
+	var walletIDStr string
+
+	err := cass.session.Query(query, txnID).WithContext(ctx).Scan(
+		&record.TxnID,
+		&record.MerchantID,
+		&record.ConnectorCode,
+		&record.ReferenceNo,
+		&record.RefID,
+		&amountFloat,
+		&record.Currency,
+		&record.PaymentHubStatus,
+		&record.Message,
+		&record.CreatedAt,
+		&record.UpdatedAt,
+		&record.RRN,
+		&record.UserID,
+		&walletIDStr,
+		&record.WalletTransactionID,
+		&record.PayerVPA,
+		&record.SettlementStatus,
+		&record.SettlementAmountF,
+		&record.FeeF,
+		&record.FeeGstF,
+		&record.SurchargeF,
+		&record.SurchargeGstF,
+		&record.RefundAmountF,
+	)
+
+	if err != nil {
+		if err == gocql.ErrNotFound {
+			return nil, nil // Return nil gracefully if not found
+		}
+		return nil, fmt.Errorf("[CASSANDRA] GetTransaction query failed for txn_id=%s: %w", txnID, err)
+	}
+
+	// Restore string-based fields
+	record.Amount = fmt.Sprintf("%.2f", amountFloat)
+	if wID, err := strconv.Atoi(walletIDStr); err == nil {
+		record.WalletID = wID
+	}
+
+	return &record, nil
 }

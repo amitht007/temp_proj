@@ -1,4 +1,4 @@
-﻿package controllers
+package controllers
 
 import (
 	"context"
@@ -176,7 +176,7 @@ func HandleCallback(pub *PublisherClient) http.HandlerFunc {
 		}
 
 		if record == nil {
-			// [DB 💾] Not found in MongoDB
+			// [DB 💾] Not found in Redis
 			http.Error(w, "Transaction Not Found", http.StatusNotFound)
 			return
 		}
