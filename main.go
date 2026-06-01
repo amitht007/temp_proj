@@ -58,10 +58,10 @@ func main() {
 	if cfg.MongoDBSM != "" {
 		err := db.Init(ctx, cfg.MongoDBSM, "webhook-dispatcher", "isu_mpurse_db")
 		if err != nil {
-			slog.Error("Failed to initialize MongoDB (transactions)", "error", err)
+			slog.Error("Failed to initialize Redis (transient state)", "error", err)
 			os.Exit(1)
 		}
-		slog.Info("MongoDB (transactions) initialized successfully")
+		slog.Info("Redis (transient state) initialized successfully")
 	} else {
 		slog.Warn("mongo_db_sm not set — transaction writes will fail")
 	}
@@ -218,7 +218,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *controll
 		Addr:         ":8080",
 		Handler:      mux,
 		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		WriteTimeout: 90 * time.Second,
 		IdleTimeout:  30 * time.Second,
 	}
 

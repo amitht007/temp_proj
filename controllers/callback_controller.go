@@ -56,7 +56,6 @@ type CallbackEvent struct {
 	RefID               string `json:"ref_id"`
 	ReferenceNo         string `json:"reference_no"`
 	ConnectorCode       string `json:"connector_code"`
-	PaymentHubStatus    string `json:"payment_hub_status"`
 	Amount              string `json:"amount"`
 	Currency            string `json:"currency"`
 	WalletID            int    `json:"wallet_id"`
@@ -64,9 +63,6 @@ type CallbackEvent struct {
 	WalletTransactionID string `json:"wallet_transaction_id"`
 	Message             string `json:"message"`
 	RRN                 string `json:"rrn"`
-	CallbackStatus      string `json:"callback_status"`
-	MerchantNotified    bool   `json:"merchant_notified"`
-	// status at the report end... considering this to be the wallet status
 	WalletStatus      string    `json:"status"`
 	PayerVPA          string    `json:"payer_vpa"`
 	SettlementStatus  bool      `json:"settlement_status"`
@@ -134,7 +130,6 @@ func (c *PublisherClient) Publish(ctx context.Context, event CallbackEvent) {
 		slog.Info("[PUBLISHER 🚀] Callback event published successfully",
 			"txn_id", event.TxnID,
 			"wallet_status", event.WalletStatus,
-			"callback_status", event.CallbackStatus,
 			"msg_id", msgID,
 		)
 	}()
@@ -193,7 +188,6 @@ func HandleCallback(pub *PublisherClient) http.HandlerFunc {
 			RefID:               record.RefID,
 			ReferenceNo:         record.ReferenceNo,
 			ConnectorCode:       record.ConnectorCode,
-			PaymentHubStatus:    record.PaymentHubStatus,
 			Amount:              fmt.Sprintf("%.2f", record.SettlementAmountF),
 			Currency:            record.Currency,
 			WalletID:            record.WalletID,
@@ -201,8 +195,6 @@ func HandleCallback(pub *PublisherClient) http.HandlerFunc {
 			WalletTransactionID: record.WalletTransactionID,
 			Message:             record.Message,
 			RRN:                 record.RRN,
-			CallbackStatus:      record.CallbackStatus,
-			MerchantNotified:    record.MerchantNotified,
 			WalletStatus:        payload.WalletStatus,
 			PayerVPA:            record.PayerVPA,
 			SettlementStatus:    record.SettlementStatus,

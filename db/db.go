@@ -322,7 +322,6 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 }
 
 
-// SaveTransaction inserts a new transaction record into Mongo (idempotent via $setOnInsert).
 // SaveTransaction inserts a new transaction record into Redis.
 // Fee API is called BEFORE this function so the complete record (including fee) is written.
 func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails, feeF float64, settlementAmountF float64) (bool, error) {
@@ -349,7 +348,7 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		CallbackStatus:      "",
 		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
 		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
-		SettlementAmountF:   settlementAmountF,
+		SettlementAmountF:   dispatcher.SafeFloat64(event.SettlementAmountF),
 		FeeF:                feeF,
 		FeeGstF:             dispatcher.SafeFloat64(event.FeeGstF),
 		SurchargeF:          dispatcher.SafeFloat64(event.SurchargeF),
@@ -535,7 +534,7 @@ func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.Paymen
 		WalletStatus:        "FAILED",
 		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
 		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
-		SettlementAmountF:   settlementAmountF,
+		SettlementAmountF:   dispatcher.SafeFloat64(event.SettlementAmountF),
 		FeeF:                0,
 		FeeGstF:             0,
 		SurchargeF:          0,
@@ -546,9 +545,9 @@ func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.Paymen
 	}
 
 	if err := InsertTransaction(ctx, record); err != nil {
-		slog.Error("[FAST-TRACK] [DB ??] Cassandra insert failed (non-fatal)", "txn_id", event.ID, "error", err)
+		slog.Error("[FAST-TRACK] [DB 💾] Cassandra insert failed (non-fatal)", "txn_id", event.ID, "error", err)
 	} else {
-		slog.Info("[FAST-TRACK] [DB ??] Cassandra insert successful", "txn_id", event.ID)
+		slog.Info("[FAST-TRACK] [DB 💾] Cassandra insert successful", "txn_id", event.ID)
 	}
 
 	return &record, nil

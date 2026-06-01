@@ -22,62 +22,6 @@ endpoints:
 
 # Prod Base Url : http://wallet2-ack.mpurse.svc.cluster.local:8080/
 
-# ─────────────────────────────────────────────────────────────────────────────
-# LOCAL / DEVELOPMENT
-# Used for local testing only. No real GCP resources — emulator or mocks.
-# ─────────────────────────────────────────────────────────────────────────────
-dev:
-  gcp_project_id: "local-test-project"
-
-  # Pub/Sub subscriptions (must exist in GCP project above)
-  pubsub_merchant_sub_id: "payment_terminal_merchant_notify_sub"
-  pubsub_wallet_sub_id:   "payment_terminal_wallet_callback_sub"
-
-  # Output topic — final event published after wallet callback is processed
-  pubsub_publisher_topic_id: "payment_hub_universal-uat"
-
-  # Wallet service — internal credit API endpoint
-  internal_wallet_url: "https://internal-wallet-service.local/credit"
-
-  # URL that the wallet service calls back on after crediting
-  wallet_callback_url: "https://api-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
-
-  
-
-  # GCP Secret Manager paths (empty = skip; service starts without DB in dev)
-  mongo_db_sm:       ""
-  onboarding_db_sm:  ""
-  cassandra_ss:      ""
-
-  # AES encryption key for merchant webhook payloads (base64-encoded)
-  encryption_key: "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
-
-  log_level:  "debug"
-  log_format: "text"
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# STAGING
-# Pre-UAT integration environment. Real GCP project, stub wallet service.
-# ─────────────────────────────────────────────────────────────────────────────
-stage:
-  gcp_project_id: "isu-internal"
-
-  pubsub_merchant_sub_id: "payment_terminal_merchant_notify_sub"
-  pubsub_wallet_sub_id:   "payment_terminal_wallet_callback_sub"
-  pubsub_publisher_topic_id: "payment_hub_universal-uat"
-
-  internal_wallet_url: "https://cbsgateway-stage.iserveu.online/nsdlma/wallet2/doCredit"
-  wallet_callback_url: "https://api-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
-
-  mongo_db_sm:      ""
-  onboarding_db_sm: ""
-  cassandra_ss:     ""
-
-  encryption_key: "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
-
-  log_level:  "info"
-  log_format: "json"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # UAT (User Acceptance Testing)
@@ -119,20 +63,23 @@ dc:
   pubsub_publisher_topic_id: "payment_hub_txn_prod" 
 
   # Updated to production URLs
-  internal_wallet_url: "https://services-mpurse.txninfra.com/mpurse/wallet2/doCredit" 
-  wallet_callback_url: "https://api-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
-  fee_mgmt_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/InsertTxNFeeReport"
+  # wallet service sonali-satapathy
+  internal_wallet_url: "http://wallet2-ack.mpurse.svc.cluster.local:8080/mpurse/wallet2/doCredit" 
+  # 
+  wallet_callback_url: "https://services-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
+  fee_mgmt_url: "https://services-mpurse.txninfra.com/mpurse/feeManagement/InsertTxNFeeReport"
 
-  fee_trigger_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/fetchApplicableFees"
+  fee_trigger_url: "https://services-mpurse.txninfra.com/mpurse/feeManagement/fetchApplicableFees"
 
   # not updated yet
-  mongo_db_sm:      "projects/88933821705/secrets/mongo-mn_mpurse_webhook_dispatcher_go_redev_prod_rw-user/versions/latest"
+  # this is the redis sm path: not the mongo sm here
+  mongo_db_sm:      "projects/88933821705/secrets/redis-ssl-prod-rd_mpurse_super_switch_redev_rust_prod_rw-user/versions/latest"
   onboarding_db_sm: "projects/88933821705/secrets/mn_mpurse_user_onboarding_node_redev_prod_rw-user/versions/latest"
   cassandra_ss:     "projects/88933821705/secrets/cassandra-prod-cs_mpurse_super_switch_redev_rust_prod_rw-user/versions/latest"  
 
   encryption_key: "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="
 
-  log_level:  "warn"
+  log_level:  "info"
   log_format: "json"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -144,7 +91,7 @@ dr:
 
   pubsub_publisher_topic_id: "payment_hub_txn_prod"
 
-  internal_wallet_url: "https://internal-wallet-service.local/credit"
+  internal_wallet_url: "http://wallet2-ack.mpurse.svc.cluster.local:8080/mpurse/wallet2/doCredit"
   wallet_callback_url: "https://api-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
   
   fee_trigger_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/fetchApplicableFees"

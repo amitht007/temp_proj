@@ -75,7 +75,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		var originalAmt float64
 		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
 
-		// fetch user_id and stuff from merchants collection
+		// FETCH USER ID, WALLET ID, ETC. FROM MERCHANTS COLLECTION
 		slog.Info("[WALLET OPS 💸] [STEP 2] Fetching merchant details", "step", 2, "txn_id", event.ID, "merchant_id", event.MerchantID)
 		details, err := db.FetchMerchantDetails(dbCtx, event.MerchantID)
 		if err != nil {
@@ -105,7 +105,6 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 					RefID:               record.RefID,
 					ReferenceNo:         record.ReferenceNo,
 					ConnectorCode:       record.ConnectorCode,
-					PaymentHubStatus:    record.PaymentHubStatus,
 					Amount:              fmt.Sprintf("%.2f", record.SettlementAmountF),
 					Currency:            record.Currency,
 					WalletID:            record.WalletID,
@@ -113,8 +112,6 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 					WalletTransactionID: record.WalletTransactionID,
 					Message:             record.Message,
 					RRN:                 record.RRN,
-					CallbackStatus:      record.CallbackStatus,
-					MerchantNotified:    record.MerchantNotified,
 					WalletStatus:        record.WalletStatus,
 					PayerVPA:            record.PayerVPA,
 					SettlementStatus:    record.SettlementStatus,
@@ -132,6 +129,9 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			w.WriteHeader(http.StatusOK)
 			return
 		}
+
+		// =======================================
+		// CALL FEE MANAGEMENT API TO CALCULATE FEES & FINAL SETTLEMENT AMOUNT
 
 		slog.Info("[WALLET OPS 💸] [STEP 3] Calling fee management API", "step", 3, "txn_id", event.ID, "original_amount", originalAmt)
 		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -151,16 +151,18 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			"settlement_amount", finalAmount,
 		)
 
-		// save to mongodb — fee is already known so we write everything in one shot
-		slog.Info("[WALLET OPS 💸] [STEP 4] [DB 💾] Saving transaction to MongoDB (with fee)", "step", 4, "txn_id", event.ID)
+		// SAVE THE TRANSACTION TO REDIS WITH FEE DETAILS (SO WE HAVE A COMPLETE RECORD BEFORE FIRING WALLET CREDIT)
+		slog.Info("[WALLET OPS 💸] [STEP 4] [DB 💾] Saving transaction to Redis (with fee)", "step", 4, "txn_id", event.ID)
 		_, err = db.SaveTransaction(dbCtx, event, details, feeResp.Fees, finalAmount)
 		if err != nil {
 			slog.Error("[WALLET OPS 💸] [STEP 4] Failed to save transaction", "step", 4, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
 			return
 		}
-		slog.Info("[WALLET OPS 💸] [STEP 4] [DB 💾] Transaction saved with fee in one write", "step", 4, "txn_id", event.ID)
+		slog.Info("[WALLET OPS 💸] [STEP 4] [DB 💾] Transaction saved!", "step", 4, "txn_id", event.ID)
 
+		// =====================================
+		// HIT THE WALLET CREDIT SERVICE TO CREDIT THE MERCHANT'S INTERNAL WALLET
 		slog.Info("[WALLET OPS 💸] [STEP 5] Firing wallet credit request",
 			"step", 5,
 			"txn_id", event.ID,
@@ -168,7 +170,9 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			"user_id", details.UserID,
 			"settlement_amount", finalAmount,
 		)
-		if err := dispatcher.FireWalletCredit(r.Context(), event, finalAmount, details.WalletID, details.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL); err != nil {
+		walletCtx, walletCancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer walletCancel()
+		if err := dispatcher.FireWalletCredit(walletCtx, event, finalAmount, details.WalletID, details.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL); err != nil {
 			slog.Error("[WALLET OPS 💸] [STEP 5] Wallet credit request failed", "step", 5, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
 			return

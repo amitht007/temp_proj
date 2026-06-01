@@ -69,6 +69,9 @@ func HandleMerchantPush(cfg *config.Config) http.HandlerFunc {
 		fetchCtx, fetchCancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer fetchCancel()
 
+		// =========================
+		// STEP 2: FETCH MERCHANT DETAILS FROM DB (TO GET WEBHOOK URL, ETC.)
+		// =========================
 		slog.Info("[MERCHANT OPS 🛍️] [STEP 2] Fetching merchant details", "step", 2, "txn_id", event.ID, "merchant_id", event.MerchantID)
 		details, err := db.FetchMerchantDetails(fetchCtx, event.MerchantID)
 		if err != nil {
@@ -113,11 +116,12 @@ func HandleMerchantPush(cfg *config.Config) http.HandlerFunc {
 			Connector: event.ConnectorCode,
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
 		}
-
+		// Hitting the Webhook Dispatcher to send the message to the merchant's webhook
 		shouldRetry, err := dispatcher.DispatchWebhook(dispatchCtx, wbPayload, details.WebhookURL, event.MerchantID, cfg.EncryptionKey, cfg.EncryptPayload)
 		if err != nil {
 			slog.Error("[MERCHANT OPS 🛍️] [STEP 4] Webhook dispatch failed", "step", 4, "txn_id", event.ID, "webhook_url", details.WebhookURL, "error", err)
 			if shouldRetry {
+				// NACK based on the http status to trigger a retry in Pub/Sub
 				slog.Info("[MERCHANT OPS 🛍️] [STEP 4] NACKing message to Pub/Sub (will retry)", "step", 4, "txn_id", event.ID)
 				http.Error(w, "Internal Error", http.StatusInternalServerError)
 				return
@@ -125,6 +129,7 @@ func HandleMerchantPush(cfg *config.Config) http.HandlerFunc {
 			slog.Info("[MERCHANT OPS 🛍️] [STEP 4] ACKing message to Pub/Sub (non-retryable error)", "step", 4, "txn_id", event.ID)
 			slog.Info("[MERCHANT OPS 🛍️] [STEP 4] merchant_notified NOT marked true due to non-retryable error", "step", 4, "txn_id", event.ID)
 		} else {
+			// ack based on the http status
 			slog.Info("[MERCHANT OPS 🛍️] [STEP 4] Merchant webhook dispatched successfully — ACKing", "step", 4, "txn_id", event.ID)
 		}
 
