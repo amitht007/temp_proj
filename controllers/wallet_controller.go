@@ -210,7 +210,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			
 			// Override event status to ensure Cassandra writes it as a failure
 			event.Status = "failure"
-			event.Message = walletResp.WalletStatusDesc
+			event.Message = &walletResp.WalletStatusDesc
 			
 			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
 			if dbErr != nil {
