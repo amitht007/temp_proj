@@ -105,6 +105,8 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		if(event.ConnectorCode == "") {
 			slog.Info("[WALLET OPS 💸]. Connector Code Not Found. Marking transaction as 'failure'.", "txn_id", event.ID)
 				s = "failure"
+				event.Status = "failure"
+
 		}
 
 		//  should the failure handling db call take place here itself to avoid any messy redundant calls later
