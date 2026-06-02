@@ -62,6 +62,23 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			return
 		}
 
+// 
+// {
+//   "time": "2026-06-02T07:14:52.047989717Z",
+//   "level": "INFO",
+//   "msg": "[MERCHANT OPS 🛍️] Raw decoded payload",
+//   "raw_json": "{\"message\":{\"id\":\"1780384451753972030\",\"merchant_id\":\"MPURSEM0000000082\",\"connector_code\":\"NSDL\",\"reference_no\":\"537969285614207385\",\"amount\":\"1788\",\"currency\":\"INR\",\"status\":\"success\",\"created_at\":\"2026-06-02T07:14:33.435+00:00\",\"updated_at\":\"2026-06-02T07:14:51.998422925+00:00\",\"message\":\"QR - \",\"ref_id\":\"32232312323232515125\",\"rrn\":\"609716388362\",\"user_id\":\"Alex Hunter\",\"wallet_id\":\"602797072483091511\",\"wallet_transaction_id\":null,\"payer_vpa\":\"sangram@nsdl\",\"param1\":\"mprse12@nsdl\",\"param2\":\"8648394758\",\"settlement_status\":false,\"settlement_amount_f\":1737.0,\"fee_f\":51.0,\"fee_gst_f\":0.0,\"surcharge_f\":0.0,\"surcharge_gst_f\":0.0,\"refund_amount_f\":null},\"key\":\"payments_v2\"}"
+// }
+
+// direct init flow
+// 
+// {
+//   "time": "2026-06-01T16:33:48.633098221Z",
+//   "level": "INFO",
+//   "msg": "[WALLET OPS 💸] Raw decoded payload",
+//   "raw_json": "{\"message\":{\"id\":\"1780331584852935716\",\"merchant_id\":\"MPURSEM0000000006\",\"connector_code\":\"NSDL\",\"reference_no\":\"534179720835171017\",\"amount\":\"15\",\"currency\":\"INR\",\"status\":\"success\",\"created_at\":\"2026-06-01T16:33:04.941+00:00\",\"updated_at\":\"2026-06-01T16:33:48.476724271+00:00\",\"message\":\"Direct UPI QR initiated\",\"ref_id\":\"ORD_100014\",\"rrn\":\"651884198420\",\"user_id\":\"Alok Kumar Sahoo\",\"wallet_id\":\"604418042230734912\",\"wallet_transaction_id\":null,\"payer_vpa\":\"7894944657@superyes\",\"param1\":\"echozia.mp@nsdlpbma\",\"param2\":\"7894944657\",\"settlement_status\":false,\"settlement_amount_f\":15.75,\"fee_f\":-0.75,\"fee_gst_f\":0.0,\"surcharge_f\":0.0,\"surcharge_gst_f\":0.0,\"refund_amount_f\":null},\"key\":\"payments_v2\"}"
+// }
+
 		slog.Info("[WALLET OPS 💸] [STEP 1] Push message received and decoded",
 			"step", 1,
 			"txn_id", event.ID,
@@ -85,11 +102,17 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		}
 		slog.Info("[WALLET OPS 💸] [STEP 2] Merchant details fetched", "step", 2, "txn_id", event.ID, "wallet_id", details.WalletID, "user_id", details.UserID)
 
+		if(event.ConnectorCode == "") {
+			slog.Info("[WALLET OPS 💸]. Connector Code Not Found. Marking transaction as 'failure'.", "txn_id", event.ID)
+				s = "failure"
+		}
+
 		//  should the failure handling db call take place here itself to avoid any messy redundant calls later
 		// ── FAST-TRACK FOR FAILED TRANSACTIONS ──
 		if s == "failed" || s == "failure" {
 			slog.Info("[WALLET OPS 💸] [FAST-TRACK] Transaction arrived as failed. Bypassing fee calculation and wallet credit.", "txn_id", event.ID)
 
+			
 			record, err := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
 			if err != nil {
 				slog.Error("[WALLET OPS 💸] [FAST-TRACK] Failed to save fast-track failed transaction", "txn_id", event.ID, "error", err)
