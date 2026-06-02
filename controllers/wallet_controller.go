@@ -163,8 +163,57 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		feeResp, finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, cfg.FeeTriggerURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
 		feeCancel()
 		if err != nil {
-			slog.Error("[WALLET OPS 💸] [STEP 3] Fee calculation failed", "step", 3, "txn_id", event.ID, "error", err)
+			slog.Error("[WALLET OPS 💸] [STEP 3] Fee calculation failed (infrastructure error)", "step", 3, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
+			return
+		}
+		
+		// Check if it's a synchronous business failure from the Fee API
+		if feeResp.Status != "" && feeResp.Status != "SUCCESS" {
+			slog.Warn("[WALLET OPS 💸] [STEP 3] Fee API returned business failure. Finalizing transaction as FAILED.", "step", 3, "txn_id", event.ID)
+			
+			// Override event status to ensure Cassandra writes it as a failure
+			event.Status = "failure"
+			event.Message = &feeResp.StatusDesc
+			
+			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
+			if dbErr != nil {
+				slog.Error("[WALLET OPS 💸] [STEP 3] Failed to save Fee API synchronous failure to DB", "txn_id", event.ID, "error", dbErr)
+				http.Error(w, "Internal Error", http.StatusInternalServerError)
+				return
+			}
+			
+			// Publish the failed event so the merchant knows about it
+			if record != nil {
+				pub.Publish(r.Context(), CallbackEvent{
+					TxnID:               record.TxnID,
+					MerchantID:          record.MerchantID,
+					RefID:               record.RefID,
+					ReferenceNo:         record.ReferenceNo,
+					ConnectorCode:       record.ConnectorCode,
+					Amount:              record.Amount,
+					Currency:            record.Currency,
+					WalletID:            record.WalletID,
+					UserID:              record.UserID,
+					WalletTransactionID: record.WalletTransactionID,
+					Message:             record.Message,
+					RRN:                 record.RRN,
+					WalletStatus:        record.WalletStatus,
+					PayerVPA:            record.PayerVPA,
+					SettlementStatus:    record.SettlementStatus,
+					SettlementAmountF:   record.SettlementAmountF,
+					FeeF:                record.FeeF,
+					FeeGstF:             record.FeeGstF,
+					SurchargeF:          record.SurchargeF,
+					SurchargeGstF:       record.SurchargeGstF,
+					RefundAmountF:       record.RefundAmountF,
+					CreatedAt:           record.CreatedAt,
+					UpdatedAt:           record.UpdatedAt,
+				})
+			}
+			
+			// Return 200 OK to ACK the Pub/Sub message and break the retry loop
+			w.WriteHeader(http.StatusOK)
 			return
 		}
 		slog.Info("[WALLET OPS 💸] [STEP 3] Fee calculated successfully",

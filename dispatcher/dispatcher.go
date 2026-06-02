@@ -363,16 +363,31 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, feetriggerUrl string, orig
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errorBody, _ := io.ReadAll(resp.Body)
 		slog.Error("[WALLET OPS 💸] [FEE] Fee API failed with non-200 status", "txn_id", txnID, "status", resp.StatusCode, "response", string(errorBody))
-		return FeeMgmtResponse{}, 0, fmt.Errorf("fee api returned non-200 status: %d, body: %s", resp.StatusCode, string(errorBody))
+		
+		var failResp FeeMgmtResponse
+		if err := json.Unmarshal(errorBody, &failResp); err == nil && failResp.Status != "" {
+			return failResp, 0, nil // It's a structured business failure
+		}
+		
+		// Fallback for completely unparseable 400/500
+		return FeeMgmtResponse{
+			Status: "FAILED",
+			StatusDesc: fmt.Sprintf("Fee API returned non-200 status: %d", resp.StatusCode),
+		}, 0, nil
 	}
 
 	var feeResp FeeMgmtResponse
 	if err := json.NewDecoder(resp.Body).Decode(&feeResp); err != nil {
-		return FeeMgmtResponse{}, 0, fmt.Errorf("failed to decode fee response: %w", err)
+		slog.Error("[WALLET OPS 💸] [FEE] Failed to decode fee response", "txn_id", txnID, "error", err)
+		return FeeMgmtResponse{
+			Status: "FAILED",
+			StatusDesc: "Invalid JSON response from Fee API",
+		}, 0, nil
 	}
 
 	if feeResp.Status != "SUCCESS" {
-		return feeResp, 0, fmt.Errorf("fee api returned failed business status: %s - %s", feeResp.Status, feeResp.StatusDesc)
+		slog.Warn("[WALLET OPS 💸] [FEE] Fee API returned failed business status", "txn_id", txnID, "status", feeResp.Status, "desc", feeResp.StatusDesc)
+		return feeResp, 0, nil
 	}
 
 	slog.Info("[WALLET OPS 💸] [FEE] Received fee breakdown", "txn_id", txnID, "fees", feeResp.Fees, "operation", feeResp.FeesOperation)
