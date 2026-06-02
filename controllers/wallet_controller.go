@@ -197,11 +197,62 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		)
 		walletCtx, walletCancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer walletCancel()
-		if err := dispatcher.FireWalletCredit(walletCtx, event, finalAmount, details.WalletID, details.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL); err != nil {
+		walletResp, err := dispatcher.FireWalletCredit(walletCtx, event, finalAmount, details.WalletID, details.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL)
+		if err != nil {
 			slog.Error("[WALLET OPS 💸] [STEP 5] Wallet credit request failed", "step", 5, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
 			return
 		}
+
+		// Check if it's a synchronous business failure from the Wallet Service
+		if walletResp != nil && (walletResp.WalletStatus == "FAILED" || walletResp.WalletStatus == "failure") {
+			slog.Warn("[WALLET OPS 💸] [STEP 5] Wallet credit returned synchronous business failure. Finalizing transaction as FAILED.", "step", 5, "txn_id", event.ID)
+			
+			// Override event status to ensure Cassandra writes it as a failure
+			event.Status = "failure"
+			event.Message = walletResp.WalletStatusDesc
+			
+			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
+			if dbErr != nil {
+				slog.Error("[WALLET OPS 💸] [STEP 5] Failed to save synchronous failure to DB", "txn_id", event.ID, "error", dbErr)
+				http.Error(w, "Internal Error", http.StatusInternalServerError)
+				return
+			}
+			
+			// Publish the failed event so the merchant knows about it
+			if record != nil {
+				pub.Publish(r.Context(), CallbackEvent{
+					TxnID:               record.TxnID,
+					MerchantID:          record.MerchantID,
+					RefID:               record.RefID,
+					ReferenceNo:         record.ReferenceNo,
+					ConnectorCode:       record.ConnectorCode,
+					Amount:              record.Amount,
+					Currency:            record.Currency,
+					WalletID:            record.WalletID,
+					UserID:              record.UserID,
+					WalletTransactionID: record.WalletTransactionID,
+					Message:             record.Message,
+					RRN:                 record.RRN,
+					WalletStatus:        record.WalletStatus,
+					PayerVPA:            record.PayerVPA,
+					SettlementStatus:    record.SettlementStatus,
+					SettlementAmountF:   record.SettlementAmountF,
+					FeeF:                record.FeeF,
+					FeeGstF:             record.FeeGstF,
+					SurchargeF:          record.SurchargeF,
+					SurchargeGstF:       record.SurchargeGstF,
+					RefundAmountF:       record.RefundAmountF,
+					CreatedAt:           record.CreatedAt,
+					UpdatedAt:           record.UpdatedAt,
+				})
+			}
+			
+			// Return 200 OK to ACK the Pub/Sub message and break the retry loop
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
 		slog.Info("[WALLET OPS 💸] [STEP 5] Wallet credit request accepted. Awaiting callback.", "step", 5, "txn_id", event.ID)
 
 		w.WriteHeader(http.StatusOK)

@@ -1,4 +1,4 @@
-﻿package dispatcher
+package dispatcher
 
 import (
 	"bytes"
@@ -422,10 +422,8 @@ type WalletCreditResponse struct {
 	ApiWalletTransactionID int64  `json:"apiwalletTransactionID"`
 }
 
-// FireWalletCredit makes a synchronous HTTP POST request to credit the wallet.
-// Returns an error if the HTTP request fails or the wallet returns non-200,
-// so the caller can NACK the Pub/Sub message for retry.
-func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, walletID int, userID string, internalWalletURL string, callbackURL string) error {
+// FireWalletCredit makes the outbound HTTP POST to the Wallet Service.
+func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, walletID int, userID, internalWalletURL, callbackURL string) (*WalletCreditResponse, error) {
 
 	reqPayload := WalletCreditRequest{
 		WalletID:          walletID,
@@ -443,12 +441,12 @@ func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, w
 
 	body, err := json.Marshal(reqPayload)
 	if err != nil {
-		return fmt.Errorf("failed to marshal wallet credit request: %w", err)
+		return nil, fmt.Errorf("failed to marshal wallet credit request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, internalWalletURL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("failed to create wallet credit request: %w", err)
+		return nil, fmt.Errorf("failed to create wallet credit request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -459,7 +457,7 @@ func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, w
 	// Execute request
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("wallet credit HTTP request failed: %w", err)
+		return nil, fmt.Errorf("wallet credit HTTP request failed: %w", err)
 	}
 
 	// Drain and close body
@@ -472,14 +470,29 @@ func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, w
 		var successResp WalletCreditResponse
 		if err := json.NewDecoder(resp.Body).Decode(&successResp); err != nil {
 			slog.Warn("[WALLET OPS 💸] wallet credit succeeded but failed to parse response", "txn_id", event.ID)
-		} else {
-			slog.Info("[WALLET OPS 💸] wallet credit request accepted",
-				"txn_id", event.ID,
-				"wallet_txn_id", successResp.WalletTransactionID,
-				"wallet_status", successResp.WalletStatus,
-			)
+			return nil, nil // Return nil on parsing failure for 200 OK since it's fundamentally a success
 		}
-		return nil
+		slog.Info("[WALLET OPS 💸] wallet credit request accepted",
+			"txn_id", event.ID,
+			"wallet_txn_id", successResp.WalletTransactionID,
+			"wallet_status", successResp.WalletStatus,
+		)
+		return &successResp, nil
 	}
-	return fmt.Errorf("wallet credit returned non-200 status: %d", resp.StatusCode)
+
+	// ── Parse 400/500 Business Failure Responses ──
+	var failResp WalletCreditResponse
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if err := json.Unmarshal(bodyBytes, &failResp); err == nil && failResp.WalletStatus != "" {
+		slog.Warn("[WALLET OPS 💸] wallet credit returned synchronous business failure",
+			"txn_id", event.ID,
+			"status_code", resp.StatusCode,
+			"wallet_status", failResp.WalletStatus,
+			"wallet_status_desc", failResp.WalletStatusDesc,
+		)
+		return &failResp, nil // Return parsed response for business logic to handle
+	}
+
+	// Raw infrastructure/unparsable error
+	return nil, fmt.Errorf("wallet credit returned non-200 status: %d, body: %s", resp.StatusCode, string(bodyBytes))
 }
