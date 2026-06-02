@@ -1,4 +1,4 @@
-package controllers
+﻿package controllers
 
 import (
 	"context"
@@ -66,7 +66,7 @@ type CallbackEvent struct {
 	WalletStatus      string    `json:"status"`
 	PayerVPA          string    `json:"payer_vpa"`
 	SettlementStatus  bool      `json:"settlement_status"`
-	SettlementAmountF float64   `json:"settlement_amount_f"`
+	SettlementAmountF float64   `json:"settlement_amount_fee"`
 	FeeF              float64   `json:"fee_f"`
 	FeeGstF           float64   `json:"fee_gst_f"`
 	SurchargeF        float64   `json:"surcharge_f"`
