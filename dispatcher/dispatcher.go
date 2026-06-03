@@ -274,42 +274,42 @@ type FetchApplicableFeesRequest struct {
 
 // fireAndForgetFetchFees calls the fetchApplicableFees endpoint synchronously
 // but ignores the response. It is a best-effort pre-call before InsertTxNFeeReport.
-func fireAndForgetFetchFees(feetriggerUrl string, txnID string, merchantID string, amount float64) {
+// func fireAndForgetFetchFees(feetriggerUrl string, txnID string, merchantID string, amount float64) {
 
-	reqPayload := FetchApplicableFeesRequest{
-		TxnID:      txnID,
-		MID:        merchantID,
-		ProgramIDs: []string{"2"}, // hardcoded as per business requirement
-		Amount:     amount,
-	}
+// 	reqPayload := FetchApplicableFeesRequest{
+// 		TxnID:      txnID,
+// 		MID:        merchantID,
+// 		ProgramIDs: []string{"2"}, // hardcoded as per business requirement
+// 		Amount:     amount,
+// 	}
 
-	body, err := json.Marshal(reqPayload)
-	if err != nil {
-		slog.Warn("[WALLET OPS 💸] [FEE] fetchApplicableFees: failed to marshal request", "txn_id", txnID, "error", err)
-		return
-	}
+// 	body, err := json.Marshal(reqPayload)
+// 	if err != nil {
+// 		slog.Warn("[WALLET OPS 💸] [FEE] fetchApplicableFees: failed to marshal request", "txn_id", txnID, "error", err)
+// 		return
+// 	}
 
-	curlCmd := fmt.Sprintf("curl --location '%s' -H 'Content-Type: application/json' -d '%s'", feetriggerUrl, string(body))
-	slog.Info("[WALLET OPS 💸] [FEE] Firing fetchApplicableFees (fire-and-forget)", "txn_id", txnID, "curl", curlCmd)
+// 	curlCmd := fmt.Sprintf("curl --location '%s' -H 'Content-Type: application/json' -d '%s'", feetriggerUrl, string(body))
+// 	slog.Info("[WALLET OPS 💸] [FEE] Firing fetchApplicableFees (fire-and-forget)", "txn_id", txnID, "curl", curlCmd)
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, feetriggerUrl, bytes.NewReader(body))
-	if err != nil {
-		slog.Warn("[WALLET OPS 💸] [FEE] fetchApplicableFees: failed to build request", "txn_id", txnID, "error", err)
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
+// 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, feetriggerUrl, bytes.NewReader(body))
+// 	if err != nil {
+// 		slog.Warn("[WALLET OPS 💸] [FEE] fetchApplicableFees: failed to build request", "txn_id", txnID, "error", err)
+// 		return
+// 	}
+// 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		slog.Warn("[WALLET OPS 💸] [FEE] fetchApplicableFees: request failed (ignoring)", "txn_id", txnID, "error", err)
-		return
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
-	}()
-	slog.Info("[WALLET OPS 💸] [FEE] fetchApplicableFees: response received", "txn_id", txnID, "status", resp.StatusCode)
-}
+// 	resp, err := httpClient.Do(req)
+// 	if err != nil {
+// 		slog.Warn("[WALLET OPS 💸] [FEE] fetchApplicableFees: request failed (ignoring)", "txn_id", txnID, "error", err)
+// 		return
+// 	}
+// 	defer func() {
+// 		_, _ = io.Copy(io.Discard, resp.Body)
+// 		resp.Body.Close()
+// 	}()
+// 	slog.Info("[WALLET OPS 💸] [FEE] fetchApplicableFees: response received", "txn_id", txnID, "status", resp.StatusCode)
+// }
 
 // SEND REQUEST TO THE FEE MGMT FOR TOTAL FEES
 // ApplyFee calls the fee_mgmt API to calculate the final amount to credit the wallet.
@@ -360,34 +360,61 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, feetriggerUrl string, orig
 		resp.Body.Close()
 	}()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errorBody, _ := io.ReadAll(resp.Body)
-		slog.Error("[WALLET OPS 💸] [FEE] Fee API failed with non-200 status", "txn_id", txnID, "status", resp.StatusCode, "response", string(errorBody))
-		
-		var failResp FeeMgmtResponse
-		if err := json.Unmarshal(errorBody, &failResp); err == nil && failResp.Status != "" {
-			return failResp, 0, nil // It's a structured business failure
-		}
-		
-		// Fallback for completely unparseable 400/500
+	// ── HTTP 3xx: Redirects ──
+	// Fee API should never redirect in a microservice context. Treat as permanent failure.
+	// ACK → Finalize as FAILED (retrying won't help)
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		slog.Error("[WALLET OPS 💸] [FEE] Fee API returned unexpected redirect", "txn_id", txnID, "status", resp.StatusCode)
 		return FeeMgmtResponse{
-			Status: "FAILED",
-			StatusDesc: fmt.Sprintf("Fee API returned non-200 status: %d", resp.StatusCode),
-		}, 0, nil
+			Status:     "FAILED",
+			StatusDesc: fmt.Sprintf("Fee API returned unexpected redirect: %d", resp.StatusCode),
+		}, 0, nil // nil error → controller will ACK + FAIL
 	}
 
+	// ── HTTP 4xx: Client/Business Errors ──
+	// Fee API explicitly rejected our request (bad merchant, invalid fields, etc.)
+	// This is a permanent business decision — retrying won't help.
+	// ACK → Finalize as FAILED
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		errorBody, _ := io.ReadAll(resp.Body)
+		slog.Error("[WALLET OPS 💸] [FEE] Fee API rejected request (4xx)", "txn_id", txnID, "status", resp.StatusCode, "response", string(errorBody))
+
+		var failResp FeeMgmtResponse
+		if err := json.Unmarshal(errorBody, &failResp); err == nil && failResp.Status != "" {
+			return failResp, 0, nil // Parsed business failure → ACK + FAIL
+		}
+		return FeeMgmtResponse{
+			Status:     "FAILED",
+			StatusDesc: fmt.Sprintf("Fee API rejected request with status: %d", resp.StatusCode),
+		}, 0, nil // nil error → controller will ACK + FAIL
+	}
+
+	// ── HTTP 5xx: Fee Service Internal Error ──
+	// Fee service itself crashed or had an internal DB error.
+	// This is a TRANSIENT error — it might succeed if we retry later.
+	// NACK → return a real error so the controller returns 500 to Pub/Sub → Retry
+	if resp.StatusCode >= 500 {
+		errorBody, _ := io.ReadAll(resp.Body)
+		slog.Error("[WALLET OPS 💸] [FEE] Fee API internal server error (5xx) — will retry", "txn_id", txnID, "status", resp.StatusCode, "response", string(errorBody))
+		return FeeMgmtResponse{}, 0, fmt.Errorf("fee api internal server error: %d — retrying", resp.StatusCode) // real error → NACK → Retry
+	}
+
+	// ── HTTP 2xx: Success range — decode the JSON body ──
 	var feeResp FeeMgmtResponse
 	if err := json.NewDecoder(resp.Body).Decode(&feeResp); err != nil {
-		slog.Error("[WALLET OPS 💸] [FEE] Failed to decode fee response", "txn_id", txnID, "error", err)
+		// Got a 200 but the body is complete garbage — treat as business failure
+		slog.Error("[WALLET OPS 💸] [FEE] Failed to decode fee response despite 200 OK", "txn_id", txnID, "error", err)
 		return FeeMgmtResponse{
-			Status: "FAILED",
+			Status:     "FAILED",
 			StatusDesc: "Invalid JSON response from Fee API",
-		}, 0, nil
+		}, 0, nil // nil error → controller will ACK + FAIL
 	}
 
 	if feeResp.Status != "SUCCESS" {
+		// Fee service is up, responded 200, but explicitly says it failed (e.g. merchant not found)
+		// This is a deliberate business decision → ACK + FAIL
 		slog.Warn("[WALLET OPS 💸] [FEE] Fee API returned failed business status", "txn_id", txnID, "status", feeResp.Status, "desc", feeResp.StatusDesc)
-		return feeResp, 0, nil
+		return feeResp, 0, nil // nil error → controller will ACK + FAIL
 	}
 
 	slog.Info("[WALLET OPS 💸] [FEE] Received fee breakdown", "txn_id", txnID, "fees", feeResp.Fees, "operation", feeResp.FeesOperation)
