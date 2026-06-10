@@ -1,4 +1,4 @@
-﻿package dispatcher
+package dispatcher
 
 import (
 	"bytes"
@@ -78,6 +78,8 @@ type PaymentEvent struct {
 	WalletID            FlexibleString `json:"wallet_id"`             // Notice: new payload uses "walletid"
 	WalletTransactionID FlexibleString `json:"wallet_transaction_id"` // Notice: new payload uses "walletTransactionID"
 	PayerVPA            *string        `json:"payer_vpa"`
+	Category            string         `json:"category"`
+	TxnType             string         `json:"txn_type"`
 	SettlementStatus    *bool          `json:"settlement_status"`
 	SettlementAmountF   *float64       `json:"settlement_amount"`
 	FeeF                *float64       `json:"fee_f"`
@@ -313,7 +315,7 @@ func fireAndForgetFetchFees(feetriggerUrl string, txnID string, merchantID strin
 
 // SEND REQUEST TO THE FEE MGMT FOR TOTAL FEES
 // ApplyFee calls the fee_mgmt API to calculate the final amount to credit the wallet.
-func ApplyFee(ctx context.Context, feeMgmtURL string, feetriggerUrl string, originalAmount float64, merchantID, txnID, connectorCode string) (FeeMgmtResponse, float64, error) {
+func ApplyFee(ctx context.Context, feeMgmtURL string, feetriggerUrl string, originalAmount float64, merchantID, txnID, connectorCode, adminName, status, category, txnType string) (FeeMgmtResponse, float64, error) {
 	if feeMgmtURL == "" {
 		// If fee URL is empty, just skip and return the original amount safely.
 		return FeeMgmtResponse{}, originalAmount, nil
@@ -327,11 +329,11 @@ func ApplyFee(ctx context.Context, feeMgmtURL string, feetriggerUrl string, orig
 		TxnID:       txnID,
 		Amount:      originalAmount,
 		MID:         merchantID,
-		Category:    "UPI",
+		Category:    category,
 		ProgramName: connectorCode,
-		AdminName:   "mpurse_admin",
-		Status:      "SUCCESS",
-		TxnType:     "QR",
+		AdminName:   adminName,
+		Status:      status,
+		TxnType:     txnType,
 	}
 
 	body, err := json.Marshal(reqPayload)

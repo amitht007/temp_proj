@@ -34,6 +34,7 @@ type MerchantDetails struct {
 	WalletIDRaw interface{} `bson:"walletId"`
 	UserIDRaw   interface{} `bson:"user_id"`
 	WebhookURL  string      `bson:"webhook_url"`
+	AdminName   string      `bson:"adminName"`
 
 	// Populated after decoding
 	WalletID int    `bson:"-"`
