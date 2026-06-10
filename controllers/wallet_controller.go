@@ -153,7 +153,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 				"txn_type", event.TxnType,
 			)
 			s = "failure"
-			event.Status = "failure"
+			// event.Status = "failure"
 		}
 
 		//  should the failure handling db call take place here itself to avoid any messy redundant calls later
@@ -205,7 +205,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			slog.Warn("[WALLET OPS 💸] [STEP 3] Fee API returned business failure. Finalizing transaction as FAILED.", "step", 3, "txn_id", event.ID)
 			
 			// Override event status to ensure Cassandra writes it as a failure
-			event.Status = "failure"
+			// event.Status = "failure"
 			event.Message = &feeResp.StatusDesc
 			
 			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
@@ -276,7 +276,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			slog.Warn("[WALLET OPS 💸] [STEP 5] Wallet credit returned synchronous business failure. Finalizing transaction as FAILED.", "step", 5, "txn_id", event.ID)
 			
 			// Override event status to ensure Cassandra writes it as a failure
-			event.Status = "failure"
+			// event.Status = "failure"
 			event.Message = &walletResp.WalletStatusDesc
 			
 			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
