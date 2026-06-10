@@ -1,4 +1,4 @@
-﻿package db
+package db
 
 import (
 	"context"
@@ -28,6 +28,7 @@ type MongoSecret struct {
 	ReplSet string `json:"replSet"`
 	PEM     string `json:"pem"`
 	CA      string `json:"ca"`
+	DbName  string `json:"dbName"`
 }
 
 // gcpSecretResponse mirrors the relevant fields of the Secret Manager REST response.

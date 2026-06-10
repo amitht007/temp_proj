@@ -1,4 +1,4 @@
-package dispatcher
+﻿package dispatcher
 
 import (
 	"bytes"
@@ -446,7 +446,7 @@ func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, w
 		ApiWalletID:       0,
 		TxnID:             event.ID,
 		IsSL:              true,
-		TransactionType:   "MPURSE_FUND_TRANSFER",
+		TransactionType:   "credit",
 		UserID:            userID,
 		ApiUserID:         "",
 		ContraWalletID:    "",

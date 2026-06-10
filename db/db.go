@@ -143,8 +143,9 @@ type redisSecret struct {
 //   - Builds an mTLS config directly from the PEM strings in memory — no cert files.
 //   - Uses UniversalClient so it works on both standalone and cluster Redis.
 //
-// The certPrefix and database params are ignored (kept to match main.go call site).
-func Init(ctx context.Context, secretResourceName string, certPrefix string, database string) error {
+//
+// The certPrefix and database params are removed as we connect to Redis.
+func Init(ctx context.Context, secretResourceName string) error {
 	slog.Info("[Redis] Fetching TLS credentials from Secret Manager", "secret", secretResourceName)
 
 	raw, err := FetchGCPSecretRaw(ctx, secretResourceName)
@@ -234,7 +235,7 @@ func Init(ctx context.Context, secretResourceName string, certPrefix string, dat
 
 // InitOnboarding bootstraps a read-only connection to the onboarding MongoDB
 // (used to look up merchant walletId and webhook_url from the merchants collection).
-func InitOnboarding(ctx context.Context, secretResourceName string, database string) error {
+func InitOnboarding(ctx context.Context, secretResourceName string) error {
 	if secretResourceName == "" {
 		slog.Warn("db.InitOnboarding: onboarding_db_sm not set, merchant lookups will fail")
 		return nil
@@ -250,12 +251,12 @@ func InitOnboarding(ctx context.Context, secretResourceName string, database str
 		return fmt.Errorf("db.InitOnboarding: %w", err)
 	}
 
-	databaseHandle := mongoClient.Database(database)
-	slog.Info("db.InitOnboarding: MongoDB connected successfully", "database", database, "replica_set", secret.ReplSet)
+	databaseHandle := mongoClient.Database(secret.DbName)
+	slog.Info("db.InitOnboarding: MongoDB connected successfully", "database", secret.DbName, "replica_set", secret.ReplSet)
 
 	onb = &Client{
 		mongo:     mongoClient,
-		database:  database,
+		database:  secret.DbName,
 		merchants: databaseHandle.Collection(ColMerchants),
 	}
 	return nil
