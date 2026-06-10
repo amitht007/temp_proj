@@ -3,7 +3,7 @@ package controllers
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	json "github.com/goccy/go-json"
 	"log/slog"
 	"net/http"
 	"strconv"

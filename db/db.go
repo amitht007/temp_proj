@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
+	json "github.com/goccy/go-json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -427,12 +427,16 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 			"is_new", true,
 		)
 		
-		// ── Write initial state to Cassandra as a fallback ──
-		if err := InsertTransaction(ctx, record); err != nil {
-			slog.Error("[STEP 3] [DB 💾] Cassandra initial insert failed (non-fatal)", "txn_id", event.ID, "error", err)
-		} else {
-			slog.Info("[STEP 3] [DB 💾] Cassandra initial insert successful", "txn_id", event.ID)
-		}
+		// ── Write initial state to Cassandra as a fallback (Async) ──
+		go func(rec TransactionRecord) {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := InsertTransaction(bgCtx, rec); err != nil {
+				slog.Error("[STEP 3] [DB 💾] Cassandra initial insert failed (non-fatal)", "txn_id", rec.TxnID, "error", err)
+			} else {
+				slog.Info("[STEP 3] [DB 💾] Cassandra initial insert successful", "txn_id", rec.TxnID)
+			}
+		}(record)
 	} else {
 		slog.Info("[STEP 3] Record already exists in Redis (idempotent replay)",
 			"step", 3,
@@ -628,11 +632,16 @@ func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.Paymen
 		UpdatedAt:           now,
 	}
 
-	if err := InsertTransaction(ctx, record); err != nil {
-		slog.Error("[FAST-TRACK] [DB 💾] Cassandra insert failed (non-fatal)", "txn_id", event.ID, "error", err)
-	} else {
-		slog.Info("[FAST-TRACK] [DB 💾] Cassandra insert successful", "txn_id", event.ID)
-	}
+	// ── Write final state to Cassandra as a fallback (Async) ──
+	go func(rec TransactionRecord) {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := InsertTransaction(bgCtx, rec); err != nil {
+			slog.Error("[FAST-TRACK] [DB 💾] Cassandra insert failed (non-fatal)", "txn_id", rec.TxnID, "error", err)
+		} else {
+			slog.Info("[FAST-TRACK] [DB 💾] Cassandra insert successful", "txn_id", rec.TxnID)
+		}
+	}(record)
 
 	return &record, nil
 }

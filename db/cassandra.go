@@ -174,7 +174,7 @@ func (c *CassandraClient) Close() {
 	}
 }
 
-// InsertTransaction saves the finalized TransactionRecord into the isu_mpurse_db.payments table.
+// InsertTransaction saves the finalized TransactionRecord into the payments table.
 func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 	if cass == nil {
 		return nil
@@ -183,7 +183,7 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 	slog.Info("[CASSANDRA] Saving finalized transaction", "txn_id", record.TxnID)
 
 	query := `
-		INSERT INTO isu_mpurse_db.payments (
+		INSERT INTO payments (
 			id, merchant_id, connector_code, reference_no, ref_id,
 			amount, currency, status, message, created_at, updated_at,
 			rrn, user_id, wallet_id, wallet_transaction_id, param1, param2,
@@ -261,21 +261,19 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 	return nil
 }
 
-// GetTransaction retrieves a transaction by ID from the isu_mpurse_db.payments table.
-// Acts as a fallback when Redis drops the transient record.
+// GetTransaction retrieves a transaction by ID from the payments table.
 func GetTransaction(ctx context.Context, txnID string) (*TransactionRecord, error) {
 	if cass == nil {
 		return nil, fmt.Errorf("cassandra client not initialized")
 	}
 
 	query := `
-		SELECT
-			id, merchant_id, connector_code, reference_no, ref_id,
-			amount, currency, status, message, created_at, updated_at,
-			rrn, user_id, wallet_id, wallet_transaction_id,
-			payer_vpa, settlement_status, settlement_amount_f,
-			fee_f, fee_gst_f, surcharge_f, surcharge_gst_f, refund_amount_f
-		FROM isu_mpurse_db.payments
+		SELECT id, merchant_id, connector_code, reference_no, ref_id,
+			   amount, currency, status, message, created_at, updated_at,
+			   rrn, user_id, wallet_id, wallet_transaction_id, param1, param2,
+			   payer_vpa, settlement_status, settlement_amount_f,
+			   fee_f, fee_gst_f, surcharge_f, surcharge_gst_f, refund_amount_f
+		FROM payments
 		WHERE id = ? LIMIT 1
 	`
 
