@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +14,36 @@ import (
 	"webhook-dispatcher/db"
 	"webhook-dispatcher/dispatcher"
 )
+
+// buildCallbackFromRecord maps a TransactionRecord into a CallbackEvent for publishing.
+// Centralising this mapping means adding a new field only requires a change in one place.
+func buildCallbackFromRecord(record *db.TransactionRecord) CallbackEvent {
+	return CallbackEvent{
+		TxnID:               record.TxnID,
+		MerchantID:          record.MerchantID,
+		RefID:               record.RefID,
+		ReferenceNo:         record.ReferenceNo,
+		ConnectorCode:       record.ConnectorCode,
+		Amount:              record.Amount,
+		Currency:            record.Currency,
+		WalletID:            record.WalletID,
+		UserID:              record.UserID,
+		WalletTransactionID: record.WalletTransactionID,
+		Message:             record.Message,
+		RRN:                 record.RRN,
+		WalletStatus:        record.WalletStatus,
+		PayerVPA:            record.PayerVPA,
+		SettlementStatus:    record.SettlementStatus,
+		SettlementAmountF:   record.SettlementAmountF,
+		FeeF:                record.FeeF,
+		FeeGstF:             record.FeeGstF,
+		SurchargeF:          record.SurchargeF,
+		SurchargeGstF:       record.SurchargeGstF,
+		RefundAmountF:       record.RefundAmountF,
+		CreatedAt:           record.CreatedAt,
+		UpdatedAt:           record.UpdatedAt,
+	}
+}
 
 func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -89,8 +119,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			"subscription", payload.Subscription,
 		)
 
-		var originalAmt float64
-		fmt.Sscanf(string(event.Amount), "%f", &originalAmt)
+		originalAmt, _ := strconv.ParseFloat(string(event.Amount), 64)
 
 		// FETCH USER ID, WALLET ID, ETC. FROM MERCHANTS COLLECTION
 		slog.Info("[WALLET OPS 💸] [STEP 2] Fetching merchant details", "step", 2, "txn_id", event.ID, "merchant_id", event.MerchantID)
@@ -124,31 +153,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 
 			// 3. Publish to Pub/Sub to notify merchant push
 			if record != nil {
-				pub.Publish(r.Context(), CallbackEvent{
-					TxnID:               record.TxnID,
-					MerchantID:          record.MerchantID,
-					RefID:               record.RefID,
-					ReferenceNo:         record.ReferenceNo,
-					ConnectorCode:       record.ConnectorCode,
-					Amount:              record.Amount,
-					Currency:            record.Currency,
-					WalletID:            record.WalletID,
-					UserID:              record.UserID,
-					WalletTransactionID: record.WalletTransactionID,
-					Message:             record.Message,
-					RRN:                 record.RRN,
-					WalletStatus:        record.WalletStatus,
-					PayerVPA:            record.PayerVPA,
-					SettlementStatus:    record.SettlementStatus,
-					SettlementAmountF:   record.SettlementAmountF,
-					FeeF:                record.FeeF,
-					FeeGstF:             record.FeeGstF,
-					SurchargeF:          record.SurchargeF,
-					SurchargeGstF:       record.SurchargeGstF,
-					RefundAmountF:       record.RefundAmountF,
-					CreatedAt:           record.CreatedAt,
-					UpdatedAt:           record.UpdatedAt,
-				})
+				pub.Publish(r.Context(), buildCallbackFromRecord(record))
 			}
 
 			w.WriteHeader(http.StatusOK)
@@ -185,31 +190,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			
 			// Publish the failed event so the merchant knows about it
 			if record != nil {
-				pub.Publish(r.Context(), CallbackEvent{
-					TxnID:               record.TxnID,
-					MerchantID:          record.MerchantID,
-					RefID:               record.RefID,
-					ReferenceNo:         record.ReferenceNo,
-					ConnectorCode:       record.ConnectorCode,
-					Amount:              record.Amount,
-					Currency:            record.Currency,
-					WalletID:            record.WalletID,
-					UserID:              record.UserID,
-					WalletTransactionID: record.WalletTransactionID,
-					Message:             record.Message,
-					RRN:                 record.RRN,
-					WalletStatus:        record.WalletStatus,
-					PayerVPA:            record.PayerVPA,
-					SettlementStatus:    record.SettlementStatus,
-					SettlementAmountF:   record.SettlementAmountF,
-					FeeF:                record.FeeF,
-					FeeGstF:             record.FeeGstF,
-					SurchargeF:          record.SurchargeF,
-					SurchargeGstF:       record.SurchargeGstF,
-					RefundAmountF:       record.RefundAmountF,
-					CreatedAt:           record.CreatedAt,
-					UpdatedAt:           record.UpdatedAt,
-				})
+				pub.Publish(r.Context(), buildCallbackFromRecord(record))
 			}
 			
 			// Return 200 OK to ACK the Pub/Sub message and break the retry loop
@@ -270,31 +251,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			
 			// Publish the failed event so the merchant knows about it
 			if record != nil {
-				pub.Publish(r.Context(), CallbackEvent{
-					TxnID:               record.TxnID,
-					MerchantID:          record.MerchantID,
-					RefID:               record.RefID,
-					ReferenceNo:         record.ReferenceNo,
-					ConnectorCode:       record.ConnectorCode,
-					Amount:              record.Amount,
-					Currency:            record.Currency,
-					WalletID:            record.WalletID,
-					UserID:              record.UserID,
-					WalletTransactionID: record.WalletTransactionID,
-					Message:             record.Message,
-					RRN:                 record.RRN,
-					WalletStatus:        record.WalletStatus,
-					PayerVPA:            record.PayerVPA,
-					SettlementStatus:    record.SettlementStatus,
-					SettlementAmountF:   record.SettlementAmountF,
-					FeeF:                record.FeeF,
-					FeeGstF:             record.FeeGstF,
-					SurchargeF:          record.SurchargeF,
-					SurchargeGstF:       record.SurchargeGstF,
-					RefundAmountF:       record.RefundAmountF,
-					CreatedAt:           record.CreatedAt,
-					UpdatedAt:           record.UpdatedAt,
-				})
+				pub.Publish(r.Context(), buildCallbackFromRecord(record))
 			}
 			
 			// Return 200 OK to ACK the Pub/Sub message and break the retry loop

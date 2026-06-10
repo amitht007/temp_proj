@@ -96,7 +96,7 @@ dr:
   
   fee_trigger_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/fetchApplicableFees"
 
-
+# this is the redis sm
   mongo_db_sm:      ""  # TODO: fill in DR secret path
   onboarding_db_sm: ""  # TODO: fill in DR secret path
   cassandra_ss:     ""  # TODO: fill in DR secret path

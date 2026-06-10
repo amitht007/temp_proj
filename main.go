@@ -148,7 +148,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *controll
 				http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			controllers.HealthCheck()(w, r)
+			controllers.WithTiming("HealthCheck", controllers.HealthCheck())(w, r)
 		})
 	} else {
 		slog.Warn("health_check endpoint not configured, route not registered")
@@ -168,7 +168,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *controll
 				http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			controllers.HandleWalletPush(cfg, pub)(w, r)
+			controllers.WithTiming("HandleWalletPush", controllers.HandleWalletPush(cfg, pub))(w, r)
 		})
 	} else {
 		slog.Warn("push_wallet endpoint not configured, route not registered")
@@ -188,7 +188,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *controll
 				http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			controllers.HandleMerchantPush(cfg)(w, r)
+			controllers.WithTiming("HandleMerchantPush", controllers.HandleMerchantPush(cfg))(w, r)
 		})
 	} else {
 		slog.Warn("push_merchant endpoint not configured, route not registered")
@@ -208,7 +208,7 @@ func startHeartbeatServer(ctx context.Context, cfg *config.Config, pub *controll
 				http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			controllers.HandleCallback(pub)(w, r)
+			controllers.WithTiming("HandleCallback", controllers.HandleCallback(pub))(w, r)
 		})
 	} else {
 		slog.Warn("callback endpoint not configured, route not registered")

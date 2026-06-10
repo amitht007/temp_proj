@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dgraph-io/ristretto/v2"
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -84,9 +85,41 @@ type Client struct {
 
 var (
 	rdb  redis.UniversalClient // Redis client for transient transactions state
-	onb  *Client // onboarding DB (merchants collection — read-only)
+	onb  *Client               // onboarding DB (merchants collection — read-only)
 	cass *CassandraClient
 )
+
+// ── Merchant In-Process Cache (Ristretto W-TinyLFU) ──────────────────────────
+//
+// Ristretto uses the W-TinyLFU eviction policy which is ideal for payment
+// workloads: merchant traffic is Pareto-distributed (a small number of
+// high-volume merchants drive the majority of transactions). W-TinyLFU
+// naturally keeps high-frequency merchants pinned in cache and evicts
+// dormant ones, giving a higher hit rate than plain LRU.
+//
+// Cache configuration:
+//   - MaxCost 10 000 → up to 10 000 merchant entries (cost = 1 per entry)
+//   - NumCounters 100 000 → Ristretto recommendation: 10× MaxCost
+//   - TTL 5 minutes → ensures webhook_url changes propagate within 5 min
+//
+// Memory budget: only the 10 000 most-active merchants live in RAM at any
+// moment. 10 000 × ~250 bytes ≈ 2.5 MB — negligible.
+const merchantCacheTTL = 5 * time.Minute
+
+var merchantCache *ristretto.Cache[string, MerchantDetails]
+
+func init() {
+	var err error
+	merchantCache, err = ristretto.NewCache[string, MerchantDetails](&ristretto.Config[string, MerchantDetails]{
+		NumCounters: 100_000, // track frequency of up to 100K keys (10× MaxCost)
+		MaxCost:     10_000,  // max 10 000 entries in cache (cost = 1 per entry)
+		BufferItems: 64,      // keys per Get buffer — Ristretto default
+	})
+	if err != nil {
+		panic(fmt.Sprintf("[CACHE] failed to initialise merchant Ristretto cache: %v", err))
+	}
+	slog.Info("[CACHE] Merchant Ristretto cache initialised", "max_entries", 10_000, "ttl", merchantCacheTTL)
+}
 
 // redisSecret mirrors the JSON stored in GCP Secret Manager for Redis.
 // Field names match the Rust equivalent exactly:
@@ -252,9 +285,20 @@ func Close(ctx context.Context) {
 // ── Business Logic ────────────────────────────────────────────────────────────
 
 // FetchMerchantDetails queries the onboarding 'merchants' collection by merchant_id.
-// Only fetches walletId and webhook_url — everything else comes from the Pub/Sub event.
+// Only fetches walletId, user_id, and webhook_url — everything else comes from the Pub/Sub event.
+//
+// Results are cached via Ristretto (W-TinyLFU, 5-min TTL). On a cache hit the
+// function returns immediately without touching MongoDB. On a miss it falls
+// through to MongoDB and writes the resolved result back to the cache.
 func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetails, error) {
-	slog.Info("[STEP 2] Querying merchants collection", "merchant_id", merchantID)
+	// ── 1. Cache read (Ristretto Get — goroutine-safe, ~100ns) ──
+	if cached, found := merchantCache.Get(merchantID); found {
+		slog.Debug("[STEP 2] Merchant details served from cache", "merchant_id", merchantID)
+		return cached, nil
+	}
+
+	// ── 2. Cache miss — query MongoDB ──
+	slog.Info("[STEP 2] Querying merchants collection (cache miss)", "merchant_id", merchantID)
 
 	if onb == nil {
 		slog.Error("[STEP 2] onboarding DB client is nil — was InitOnboarding called?", "merchant_id", merchantID)
@@ -317,6 +361,11 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 		"user_id", details.UserID,
 		"webhook_url", details.WebhookURL,
 	)
+
+	// ── 3. Write through to Ristretto cache ──
+	// Cost = 1 per entry. SetWithTTL automatically evicts the entry after
+	// merchantCacheTTL so stale webhook_url values cannot persist indefinitely.
+	merchantCache.SetWithTTL(merchantID, details, 1, merchantCacheTTL)
 
 	return details, nil
 }
