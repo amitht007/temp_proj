@@ -50,7 +50,7 @@ type stepTimer struct {
 }
 
 func (s *stepTimer) lap() int64 {
-	d := time.Since(s.start).Milliseconds()
+	d := time.Since(s.start).Microseconds()
 	s.start = time.Now()
 	return d
 }
@@ -103,7 +103,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		}
 
 		t := &stepTimer{start: time.Now()}
-		var merchantFetchMs, feeApiMs, redisSaveMs, walletApiMs int64
+		var merchantFetchUs, feeApiUs, redisSaveUs, walletApiUs int64
 
 // 
 // {
@@ -137,7 +137,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		// FETCH USER ID, WALLET ID, ETC. FROM MERCHANTS COLLECTION
 		slog.Info("[WALLET OPS 💸] [STEP 2] Fetching merchant details", "step", 2, "txn_id", event.ID, "merchant_id", event.MerchantID)
 		details, err := db.FetchMerchantDetails(dbCtx, event.MerchantID)
-		merchantFetchMs = t.lap()
+		merchantFetchUs = t.lap()
 		if err != nil {
 			slog.Error("[WALLET OPS 💸] [STEP 2] Failed to fetch merchant details", "step", 2, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
@@ -159,7 +159,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 
 			
 			record, err := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
-			redisSaveMs = t.lap()
+			redisSaveUs = t.lap()
 			if err != nil {
 				slog.Error("[WALLET OPS 💸] [FAST-TRACK] Failed to save fast-track failed transaction", "txn_id", event.ID, "error", err)
 				http.Error(w, "Internal Error", http.StatusInternalServerError)
@@ -174,8 +174,8 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			slog.Info("[WALLET OPS 💸] Transaction step breakdown (Fast-track failure)",
 				"txn_id", event.ID,
 				"event_status", event.Status,
-				"merchant_fetch_ms", merchantFetchMs,
-				"redis_save_ms", redisSaveMs,
+				"merchant_fetch_us", merchantFetchUs,
+				"redis_save_us", redisSaveUs,
 			)
 
 			w.WriteHeader(http.StatusOK)
@@ -189,7 +189,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
 		feeResp, finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, cfg.FeeTriggerURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode)
 		feeCancel()
-		feeApiMs = t.lap()
+		feeApiUs = t.lap()
 		if err != nil {
 			slog.Error("[WALLET OPS 💸] [STEP 3] Fee calculation failed (infrastructure error)", "step", 3, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
@@ -205,7 +205,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			event.Message = &feeResp.StatusDesc
 			
 			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
-			redisSaveMs = t.lap()
+			redisSaveUs = t.lap()
 			if dbErr != nil {
 				slog.Error("[WALLET OPS 💸] [STEP 3] Failed to save Fee API synchronous failure to DB", "txn_id", event.ID, "error", dbErr)
 				http.Error(w, "Internal Error", http.StatusInternalServerError)
@@ -221,9 +221,9 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			slog.Info("[WALLET OPS 💸] Transaction step breakdown (Fee API failure)",
 				"txn_id", event.ID,
 				"event_status", event.Status,
-				"merchant_fetch_ms", merchantFetchMs,
-				"fee_api_ms", feeApiMs,
-				"redis_save_ms", redisSaveMs,
+				"merchant_fetch_us", merchantFetchUs,
+				"fee_api_us", feeApiUs,
+				"redis_save_us", redisSaveUs,
 			)
 			w.WriteHeader(http.StatusOK)
 			return
@@ -240,7 +240,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		// SAVE THE TRANSACTION TO REDIS WITH FEE DETAILS (SO WE HAVE A COMPLETE RECORD BEFORE FIRING WALLET CREDIT)
 		slog.Info("[WALLET OPS 💸] [STEP 4] [DB 💾] Saving transaction to Redis (with fee)", "step", 4, "txn_id", event.ID)
 		_, err = db.SaveTransaction(dbCtx, event, details, feeResp.Fees, finalAmount)
-		redisSaveMs = t.lap()
+		redisSaveUs = t.lap()
 		if err != nil {
 			slog.Error("[WALLET OPS 💸] [STEP 4] Failed to save transaction", "step", 4, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
@@ -260,7 +260,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		walletCtx, walletCancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer walletCancel()
 		walletResp, err := dispatcher.FireWalletCredit(walletCtx, event, finalAmount, details.WalletID, details.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL)
-		walletApiMs = t.lap()
+		walletApiUs = t.lap()
 		if err != nil {
 			slog.Error("[WALLET OPS 💸] [STEP 5] Wallet credit request failed", "step", 5, "txn_id", event.ID, "error", err)
 			http.Error(w, "Internal Error", http.StatusInternalServerError)
@@ -276,7 +276,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			event.Message = &walletResp.WalletStatusDesc
 			
 			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
-			redisUpdateMs := t.lap()
+			redisUpdateUs := t.lap()
 			if dbErr != nil {
 				slog.Error("[WALLET OPS 💸] [STEP 5] Failed to save synchronous failure to DB", "txn_id", event.ID, "error", dbErr)
 				http.Error(w, "Internal Error", http.StatusInternalServerError)
@@ -292,11 +292,11 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			slog.Info("[WALLET OPS 💸] Transaction step breakdown (Wallet API sync failure)",
 				"txn_id", event.ID,
 				"event_status", event.Status,
-				"merchant_fetch_ms", merchantFetchMs,
-				"fee_api_ms", feeApiMs,
-				"redis_save_ms", redisSaveMs,
-				"wallet_api_ms", walletApiMs,
-				"redis_update_ms", redisUpdateMs,
+				"merchant_fetch_us", merchantFetchUs,
+				"fee_api_us", feeApiUs,
+				"redis_save_us", redisSaveUs,
+				"wallet_api_us", walletApiUs,
+				"redis_update_us", redisUpdateUs,
 			)
 			w.WriteHeader(http.StatusOK)
 			return
@@ -307,10 +307,10 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		slog.Info("[WALLET OPS 💸] Transaction step breakdown (Success path)",
 			"txn_id", event.ID,
 			"event_status", event.Status,
-			"merchant_fetch_ms", merchantFetchMs,
-			"fee_api_ms", feeApiMs,
-			"redis_save_ms", redisSaveMs,
-			"wallet_api_ms", walletApiMs,
+			"merchant_fetch_us", merchantFetchUs,
+			"fee_api_us", feeApiUs,
+			"redis_save_us", redisSaveUs,
+			"wallet_api_us", walletApiUs,
 		)
 
 		w.WriteHeader(http.StatusOK)
