@@ -145,11 +145,15 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		}
 		slog.Info("[WALLET OPS 💸] [STEP 2] Merchant details fetched", "step", 2, "txn_id", event.ID, "wallet_id", details.WalletID, "user_id", details.UserID)
 
-		if(event.ConnectorCode == "") {
-			slog.Info("[WALLET OPS 💸]. Connector Code Not Found. Marking transaction as 'failure'.", "txn_id", event.ID)
-				s = "failure"
-				event.Status = "failure"
-
+		if event.ConnectorCode == "" || event.Category == "" || event.TxnType == "" {
+			slog.Info("[WALLET OPS 💸] Missing critical routing fields (ConnectorCode, Category, or TxnType). Marking transaction as 'failure'.",
+				"txn_id", event.ID,
+				"connector_code", event.ConnectorCode,
+				"category", event.Category,
+				"txn_type", event.TxnType,
+			)
+			s = "failure"
+			event.Status = "failure"
 		}
 
 		//  should the failure handling db call take place here itself to avoid any messy redundant calls later
