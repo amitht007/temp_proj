@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"golang.org/x/oauth2/google"
 )
 
 // gcpSecretHTTPClient is a lightweight HTTP client used exclusively for
@@ -102,41 +104,31 @@ func FetchMongoSecret(ctx context.Context, secretResourceName string) (MongoSecr
 	return secret, nil
 }
 
-// fetchGCEToken retrieves a short-lived OAuth2 access token from the GCE
-// metadata server. When running locally with GOOGLE_APPLICATION_CREDENTIALS
-// set, this will use the service account key file via the standard ADC flow.
+// fetchGCEToken retrieves a short-lived GCP OAuth2 access token using
+// Application Default Credentials (ADC). This works universally:
 //
-// NOTE: This is a minimal implementation. For production, prefer using
-// the "golang.org/x/oauth2/google" package which handles token caching,
-// refresh, and the full ADC resolution chain automatically.
+//   - GKE / GCE / Cloud Run  → uses the GCE metadata server automatically
+//   - On-Prem Kubernetes      → reads GOOGLE_APPLICATION_CREDENTIALS env var
+//     pointing to a mounted service account JSON key
+//   - Local Dev               → uses `gcloud auth application-default login`
+//
+// No code changes are needed when switching environments — only infra config.
 func fetchGCEToken(ctx context.Context) (string, error) {
-	metaURL := "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
+	creds, err := google.FindDefaultCredentials(ctx,
+		"https://www.googleapis.com/auth/cloud-platform",
+	)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("[GCP-ADC] no credentials found — on GKE ensure Workload Identity is enabled; on-prem set GOOGLE_APPLICATION_CREDENTIALS: %w", err)
 	}
-	req.Header.Set("Metadata-Flavor", "Google")
 
-	resp, err := gcpSecretHTTPClient.Do(req)
+	token, err := creds.TokenSource.Token()
 	if err != nil {
-		return "", fmt.Errorf("metadata server unreachable: %w", err)
+		return "", fmt.Errorf("[GCP-ADC] failed to obtain access token: %w", err)
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
-	}()
-
-	var tokenResp struct {
-		AccessToken string `json:"access_token"`
-		TokenType   string `json:"token_type"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
-		return "", fmt.Errorf("failed to decode metadata token response: %w", err)
-	}
-	if tokenResp.AccessToken == "" {
-		return "", fmt.Errorf("metadata server returned empty access_token")
+	if token.AccessToken == "" {
+		return "", fmt.Errorf("[GCP-ADC] token source returned an empty access token")
 	}
 
-	return tokenResp.AccessToken, nil
+	slog.Info("[GCP-ADC] Access token obtained successfully", "token_type", token.TokenType, "expiry", token.Expiry)
+	return token.AccessToken, nil
 }
