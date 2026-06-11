@@ -36,7 +36,7 @@ uat:
   internal_wallet_url: "http://wallet2-ack.mpurse-uat.svc.cluster.local:8080/mpurse/wallet2/doCredit"
 
   wallet_callback_url: "https://services-uat-mpurse.txninfra.com/mpurse/webhook-dispatcher/api/callback"
-  fee_mgmt_url: "http://fee-management-mp.mpurse-uat.svc.cluster.local:8080/mpurse/feeManagement/InsertTxNFeeReport"
+  fee_mgmt_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/InsertTxNFeeReport"
   # to trigger the fee service so that when hitting the mgmt_url doesn't mess up
   fee_trigger_url: "https://services-uat-mpurse.txninfra.com/mpurse/feeManagement/fetchApplicableFees"
 
