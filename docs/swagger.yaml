@@ -1,0 +1,160 @@
+basePath: /
+definitions:
+  controllers.PushMessage:
+    properties:
+      data:
+        type: string
+      messageId:
+        type: string
+    type: object
+  controllers.PushPayload:
+    properties:
+      message:
+        $ref: '#/definitions/controllers.PushMessage'
+      subscription:
+        type: string
+    type: object
+  db.WalletCallbackPayload:
+    properties:
+      apiwalletTransactionID:
+        type: integer
+      txnid:
+        type: string
+      userid:
+        type: string
+      walletStatus:
+        type: string
+      walletStatusCode:
+        type: integer
+      walletStatusDesc:
+        type: string
+      walletTransactionID:
+        type: integer
+    type: object
+host: localhost:8080
+info:
+  contact:
+    name: MPurse Platform Team
+  description: Orchestrated monolith that receives GCP Pub/Sub push webhooks, calculates
+    fees, and fires wallet credit requests.
+  license:
+    name: Proprietary
+  title: Webhook Dispatcher API
+  version: 3.2.1
+paths:
+  /mpurse/webhook-dispatcher/api/callback:
+    post:
+      consumes:
+      - application/json
+      description: Receives the async wallet credit result from the internal wallet
+        service. Updates the Redis transaction record and publishes the final event
+        to Pub/Sub.
+      parameters:
+      - description: Wallet callback payload
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/db.WalletCallbackPayload'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: callback processed successfully
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            type: string
+        "404":
+          description: Transaction Not Found
+          schema:
+            type: string
+        "500":
+          description: Internal Server Error
+          schema:
+            type: string
+      summary: Wallet service async callback
+      tags:
+      - Callbacks
+  /mpurse/webhook-dispatcher/api/health:
+    get:
+      description: Returns 200 OK when the service is healthy. Used by Kubernetes
+        liveness/readiness probes.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: ok
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Liveness probe
+      tags:
+      - Health
+  /mpurse/webhook-dispatcher/api/push/merchant:
+    post:
+      consumes:
+      - application/json
+      description: Receives a GCP Pub/Sub push message for merchant webhook notification.
+        Decodes the base64 payload, validates the event, and fires the merchant's
+        registered webhook_url with the transaction result.
+      parameters:
+      - description: Pub/Sub push payload with base64-encoded PaymentEvent
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.PushPayload'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Acknowledged
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            type: string
+      summary: Process merchant webhook push
+      tags:
+      - Webhooks
+  /mpurse/webhook-dispatcher/api/push/wallet:
+    post:
+      consumes:
+      - application/json
+      description: Receives a GCP Pub/Sub push message, decodes the base64 PaymentEvent,
+        fetches merchant details, calculates fees, saves the transaction to Redis,
+        and fires a wallet credit request. Returns 200 OK immediately after the wallet
+        service accepts the credit request.
+      parameters:
+      - description: Pub/Sub push payload with base64-encoded PaymentEvent
+        in: body
+        name: payload
+        required: true
+        schema:
+          $ref: '#/definitions/controllers.PushPayload'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Acknowledged
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            type: string
+        "500":
+          description: Internal Server Error
+          schema:
+            type: string
+      summary: Process wallet credit push
+      tags:
+      - Webhooks
+swagger: "2.0"

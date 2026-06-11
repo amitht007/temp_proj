@@ -55,6 +55,17 @@ func (s *stepTimer) lap() int64 {
 	return d
 }
 
+// HandleWalletPush godoc
+//	@Summary		Process wallet credit push
+//	@Description	Receives a GCP Pub/Sub push message, decodes the base64 PaymentEvent, fetches merchant details, calculates fees, saves the transaction to Redis, and fires a wallet credit request. Returns 200 OK immediately after the wallet service accepts the credit request.
+//	@Tags			Webhooks
+//	@Accept			json
+//	@Produce		json
+//	@Param			payload	body		PushPayload	true	"Pub/Sub push payload with base64-encoded PaymentEvent"
+//	@Success		200		{string}	string		"Acknowledged"
+//	@Failure		400		{string}	string		"Bad Request"
+//	@Failure		500		{string}	string		"Internal Server Error"
+//	@Router			/mpurse/webhook-dispatcher/api/push/wallet [post]
 func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var payload PushPayload

@@ -1,0 +1,232 @@
+{
+    "swagger": "2.0",
+    "info": {
+        "description": "Orchestrated monolith that receives GCP Pub/Sub push webhooks, calculates fees, and fires wallet credit requests.",
+        "title": "Webhook Dispatcher API",
+        "contact": {
+            "name": "MPurse Platform Team"
+        },
+        "license": {
+            "name": "Proprietary"
+        },
+        "version": "3.2.1"
+    },
+    "host": "localhost:8080",
+    "basePath": "/",
+    "paths": {
+        "/mpurse/webhook-dispatcher/api/callback": {
+            "post": {
+                "description": "Receives the async wallet credit result from the internal wallet service. Updates the Redis transaction record and publishes the final event to Pub/Sub.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Callbacks"
+                ],
+                "summary": "Wallet service async callback",
+                "parameters": [
+                    {
+                        "description": "Wallet callback payload",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/db.WalletCallbackPayload"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "callback processed successfully",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "Transaction Not Found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/mpurse/webhook-dispatcher/api/health": {
+            "get": {
+                "description": "Returns 200 OK when the service is healthy. Used by Kubernetes liveness/readiness probes.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Health"
+                ],
+                "summary": "Liveness probe",
+                "responses": {
+                    "200": {
+                        "description": "ok",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/mpurse/webhook-dispatcher/api/push/merchant": {
+            "post": {
+                "description": "Receives a GCP Pub/Sub push message for merchant webhook notification. Decodes the base64 payload, validates the event, and fires the merchant's registered webhook_url with the transaction result.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Process merchant webhook push",
+                "parameters": [
+                    {
+                        "description": "Pub/Sub push payload with base64-encoded PaymentEvent",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.PushPayload"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Acknowledged",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/mpurse/webhook-dispatcher/api/push/wallet": {
+            "post": {
+                "description": "Receives a GCP Pub/Sub push message, decodes the base64 PaymentEvent, fetches merchant details, calculates fees, saves the transaction to Redis, and fires a wallet credit request. Returns 200 OK immediately after the wallet service accepts the credit request.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Process wallet credit push",
+                "parameters": [
+                    {
+                        "description": "Pub/Sub push payload with base64-encoded PaymentEvent",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/controllers.PushPayload"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Acknowledged",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "controllers.PushMessage": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "string"
+                },
+                "messageId": {
+                    "type": "string"
+                }
+            }
+        },
+        "controllers.PushPayload": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "$ref": "#/definitions/controllers.PushMessage"
+                },
+                "subscription": {
+                    "type": "string"
+                }
+            }
+        },
+        "db.WalletCallbackPayload": {
+            "type": "object",
+            "properties": {
+                "apiwalletTransactionID": {
+                    "type": "integer"
+                },
+                "txnid": {
+                    "type": "string"
+                },
+                "userid": {
+                    "type": "string"
+                },
+                "walletStatus": {
+                    "type": "string"
+                },
+                "walletStatusCode": {
+                    "type": "integer"
+                },
+                "walletStatusDesc": {
+                    "type": "string"
+                },
+                "walletTransactionID": {
+                    "type": "integer"
+                }
+            }
+        }
+    }
+}

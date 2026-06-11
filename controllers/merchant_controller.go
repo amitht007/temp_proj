@@ -15,6 +15,16 @@ import (
 	"webhook-dispatcher/dispatcher"
 )
 
+// HandleMerchantPush godoc
+//	@Summary		Process merchant webhook push
+//	@Description	Receives a GCP Pub/Sub push message for merchant webhook notification. Decodes the base64 payload, validates the event, and fires the merchant's registered webhook_url with the transaction result.
+//	@Tags			Webhooks
+//	@Accept			json
+//	@Produce		json
+//	@Param			payload	body		PushPayload	true	"Pub/Sub push payload with base64-encoded PaymentEvent"
+//	@Success		200		{string}	string		"Acknowledged"
+//	@Failure		400		{string}	string		"Bad Request"
+//	@Router			/mpurse/webhook-dispatcher/api/push/merchant [post]
 func HandleMerchantPush(cfg *config.Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var payload PushPayload

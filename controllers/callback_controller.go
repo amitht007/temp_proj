@@ -75,7 +75,7 @@ type CallbackEvent struct {
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 	PublishedAt       string    `json:"published_at"`
-}
+} // @name CallbackEvent
 
 // Publish serialises and publishes a CallbackEvent to the configured Pub/Sub topic.
 // It is safe to call even when the publisher was initialised with an empty topic (no-op).
@@ -135,6 +135,13 @@ func (c *PublisherClient) Publish(ctx context.Context, event CallbackEvent) {
 	}()
 }
 
+// HealthCheck godoc
+//	@Summary		Liveness probe
+//	@Description	Returns 200 OK when the service is healthy. Used by Kubernetes liveness/readiness probes.
+//	@Tags			Health
+//	@Produce		json
+//	@Success		200	{object}	map[string]string	"ok"
+//	@Router			/mpurse/webhook-dispatcher/api/health [get]
 func HealthCheck() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -143,6 +150,18 @@ func HealthCheck() http.HandlerFunc {
 	}
 }
 
+// HandleCallback godoc
+//	@Summary		Wallet service async callback
+//	@Description	Receives the async wallet credit result from the internal wallet service. Updates the Redis transaction record and publishes the final event to Pub/Sub.
+//	@Tags			Callbacks
+//	@Accept			json
+//	@Produce		json
+//	@Param			payload	body		db.WalletCallbackPayload	true	"Wallet callback payload"
+//	@Success		200		{object}	map[string]string			"callback processed successfully"
+//	@Failure		400		{string}	string						"Bad Request"
+//	@Failure		404		{string}	string						"Transaction Not Found"
+//	@Failure		500		{string}	string						"Internal Server Error"
+//	@Router			/mpurse/webhook-dispatcher/api/callback [post]
 func HandleCallback(pub *PublisherClient) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		slog.Info("[CALLBACK API 🔔] Received incoming request", "method", r.Method, "url", r.URL.String())
