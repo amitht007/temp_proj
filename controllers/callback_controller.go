@@ -200,7 +200,79 @@ func HandleCallback(pub *PublisherClient) http.HandlerFunc {
 			return
 		}
 
+		// ── Categorize wallet status code and set a meaningful message for the Pub/Sub payload ──
+		// This message will be published to payments_v2 so downstream consumers have a clear description.
+		var walletStatusMessage string
+		switch payload.WalletStatusCode {
+
+		// ── SUCCESS CASES ──
+		case 0:
+			// "Successfully debited" | "Successfully credited"
+			// Terminal success — wallet operation completed.
+			slog.Info("[CALLBACK API 🔔] [CODE 0] Wallet operation successful.",
+				"txn_id", payload.TxnID, "status", payload.WalletStatus, "desc", payload.WalletStatusDesc)
+			walletStatusMessage = payload.WalletStatusDesc // e.g. "Successfully credited"
+
+		// ── FAILURE CASES ──
+		case 1:
+			// "Wallet ID is not active" | "API Wallet ID is not active" | "Wallet ID/API Wallet ID is not active"
+			slog.Warn("[CALLBACK API 🔔] [CODE 1] Wallet/API Wallet is not active.",
+				"txn_id", payload.TxnID, "desc", payload.WalletStatusDesc)
+			walletStatusMessage = payload.WalletStatusDesc
+
+		case 2:
+			// "Wallet ID is not available" | "API wallet ID is not available"
+			slog.Warn("[CALLBACK API 🔔] [CODE 2] Wallet/API Wallet ID not found in DB.",
+				"txn_id", payload.TxnID, "desc", payload.WalletStatusDesc)
+			walletStatusMessage = payload.WalletStatusDesc
+
+		case 3:
+			// "API minimum balance not available" | "Minimum Balance not available of user"
+			slog.Warn("[CALLBACK API 🔔] [CODE 3] Minimum balance not available.",
+				"txn_id", payload.TxnID, "desc", payload.WalletStatusDesc)
+			walletStatusMessage = payload.WalletStatusDesc
+
+		case 4:
+			// "Balance not available of user" | "API balance not available"
+			slog.Warn("[CALLBACK API 🔔] [CODE 4] Balance not available for wallet.",
+				"txn_id", payload.TxnID, "desc", payload.WalletStatusDesc)
+			walletStatusMessage = payload.WalletStatusDesc
+
+		case 5:
+			// "Maximum Balance Limit exceeded of API user" | "Maximum Balance Limit exceeded of user"
+			slog.Warn("[CALLBACK API 🔔] [CODE 5] Maximum balance limit exceeded.",
+				"txn_id", payload.TxnID, "desc", payload.WalletStatusDesc)
+			walletStatusMessage = payload.WalletStatusDesc
+
+		case 6:
+			// "Default database operation error"
+			// DB exception on the wallet side.
+			slog.Warn("[CALLBACK API 🔔] [CODE 6] Wallet API default DB operation error.",
+				"txn_id", payload.TxnID, "desc", payload.WalletStatusDesc)
+			walletStatusMessage = payload.WalletStatusDesc
+
+		case 7:
+			// "Error occurred if exception happens in database operation"
+			// Generic DB exception on the wallet side.
+			slog.Warn("[CALLBACK API 🔔] [CODE 7] Wallet API DB operation exception.",
+				"txn_id", payload.TxnID, "desc", payload.WalletStatusDesc)
+			walletStatusMessage = payload.WalletStatusDesc
+
+		case 12:
+			// "Userid/Apiuserid mismatch in wallet/wallet_api"
+			slog.Warn("[CALLBACK API 🔔] [CODE 12] UserID mismatch between request and wallet record.",
+				"txn_id", payload.TxnID, "desc", payload.WalletStatusDesc)
+			walletStatusMessage = payload.WalletStatusDesc
+
+		default:
+			// Unknown/undocumented status code — log and use the raw desc from wallet.
+			slog.Warn("[CALLBACK API 🔔] [UNKNOWN CODE] Unrecognized wallet status code. Using raw desc.",
+				"txn_id", payload.TxnID, "code", payload.WalletStatusCode, "desc", payload.WalletStatusDesc)
+			walletStatusMessage = payload.WalletStatusDesc
+		}
+
 		// ── ALWAYS publish to Pub/Sub topic after every callback (success or failure) ──
+		// walletStatusMessage is set above from the switch case and carries the exact description.
 		pub.Publish(r.Context(), CallbackEvent{
 			TxnID:               record.TxnID,
 			MerchantID:          record.MerchantID,
@@ -212,7 +284,7 @@ func HandleCallback(pub *PublisherClient) http.HandlerFunc {
 			WalletID:            record.WalletID,
 			UserID:              record.UserID,
 			WalletTransactionID: record.WalletTransactionID,
-			Message:             record.Message,
+			Message:             walletStatusMessage, // ← comes from switch case above
 			RRN:                 record.RRN,
 			WalletStatus:        payload.WalletStatus,
 			PayerVPA:            record.PayerVPA,
