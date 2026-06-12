@@ -463,7 +463,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			event.Message = &walletResp.WalletStatusDesc
 			
 			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
-			redisUpdateUs := t.lap()
+			_ = t.lap() // used to be redisUpdateUs but logging was removed
 			if dbErr != nil {
 				slog.Error("[WALLET OPS 💸] [STEP 5] Failed to save synchronous failure to DB", "txn_id", event.ID, "error", dbErr)
 				http.Error(w, "Internal Error", http.StatusInternalServerError)
