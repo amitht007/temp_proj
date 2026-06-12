@@ -617,7 +617,12 @@ func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.Paymen
 		UserID:              details.UserID,
 		WebhookURL:          details.WebhookURL,
 		WalletTransactionID: string(event.WalletTransactionID),
-		Message:             "Transaction failed upstream before wallet credit",
+		Message: func() string {
+			if event.Message != nil && *event.Message != "" {
+				return *event.Message
+			}
+			return "Transaction failed upstream before wallet credit"
+		}(),
 		RRN:                 dispatcher.SafeString(event.RRN),
 		MerchantNotified:    false,
 		CallbackStatus:      "non_200",
