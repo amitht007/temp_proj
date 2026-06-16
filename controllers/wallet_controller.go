@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	json "github.com/goccy/go-json"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -116,23 +117,6 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		t := &stepTimer{start: time.Now()}
 		var merchantFetchUs, feeApiUs, redisSaveUs, walletApiUs int64
 
-// 
-// {
-//   "time": "2026-06-02T07:14:52.047989717Z",
-//   "level": "INFO",
-//   "msg": "[MERCHANT OPS 🛍️] Raw decoded payload",
-//   "raw_json": "{\"message\":{\"id\":\"1780384451753972030\",\"merchant_id\":\"MPURSEM0000000082\",\"connector_code\":\"NSDL\",\"reference_no\":\"537969285614207385\",\"amount\":\"1788\",\"currency\":\"INR\",\"status\":\"success\",\"created_at\":\"2026-06-02T07:14:33.435+00:00\",\"updated_at\":\"2026-06-02T07:14:51.998422925+00:00\",\"message\":\"QR - \",\"ref_id\":\"32232312323232515125\",\"rrn\":\"609716388362\",\"user_id\":\"Alex Hunter\",\"wallet_id\":\"602797072483091511\",\"wallet_transaction_id\":null,\"payer_vpa\":\"sangram@nsdl\",\"param1\":\"mprse12@nsdl\",\"param2\":\"8648394758\",\"settlement_status\":false,\"settlement_amount_f\":1737.0,\"fee_f\":51.0,\"fee_gst_f\":0.0,\"surcharge_f\":0.0,\"surcharge_gst_f\":0.0,\"refund_amount_f\":null},\"key\":\"payments_v2\"}"
-// }
-
-// direct init flow
-// 
-// {
-//   "time": "2026-06-01T16:33:48.633098221Z",
-//   "level": "INFO",
-//   "msg": "[WALLET OPS 💸] Raw decoded payload",
-//   "raw_json": "{\"message\":{\"id\":\"1780331584852935716\",\"merchant_id\":\"MPURSEM0000000006\",\"connector_code\":\"NSDL\",\"reference_no\":\"534179720835171017\",\"amount\":\"15\",\"currency\":\"INR\",\"status\":\"success\",\"created_at\":\"2026-06-01T16:33:04.941+00:00\",\"updated_at\":\"2026-06-01T16:33:48.476724271+00:00\",\"message\":\"Direct UPI QR initiated\",\"ref_id\":\"ORD_100014\",\"rrn\":\"651884198420\",\"user_id\":\"Alok Kumar Sahoo\",\"wallet_id\":\"604418042230734912\",\"wallet_transaction_id\":null,\"payer_vpa\":\"7894944657@superyes\",\"param1\":\"echozia.mp@nsdlpbma\",\"param2\":\"7894944657\",\"settlement_status\":false,\"settlement_amount_f\":15.75,\"fee_f\":-0.75,\"fee_gst_f\":0.0,\"surcharge_f\":0.0,\"surcharge_gst_f\":0.0,\"refund_amount_f\":null},\"key\":\"payments_v2\"}"
-// }
-
 		slog.Info("[WALLET OPS 💸] [STEP 1] Push message received and decoded",
 			"step", 1,
 			"txn_id", event.ID,
@@ -220,7 +204,6 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			slog.Warn("[WALLET OPS 💸] [STEP 3] Fee API returned business failure. Finalizing transaction as FAILED.", "step", 3, "txn_id", event.ID)
 			
 			// Override event status to ensure Cassandra writes it as a failure
-			// event.Status = "failure"
 			event.Message = &feeResp.StatusDesc
 			
 			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
@@ -249,17 +232,14 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			"settlement_amount", finalAmount,
 		)
 
-		isFailed := false
-		if strings.ToLower(event.Status) == "failed" || strings.ToLower(event.Status) == "failure" {
-			isFailed = true
-		}
+		isFailed := strings.ToLower(event.Status) == "failed" || strings.ToLower(event.Status) == "failure"
 
 		walletAmount := finalAmount
 		targetWalletURL := cfg.InternalWalletURL
 		walletOperation := "credit"
 
 		if isFailed {
-			walletAmount = feeResp.Fees
+			walletAmount = math.Abs(feeResp.Fees)
 			op := strings.ToLower(feeResp.FeesOperation)
 			if op == "debit" {
 				targetWalletURL = cfg.InternalWalletDebitURL
@@ -268,9 +248,9 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 				targetWalletURL = cfg.InternalWalletURL
 				walletOperation = "credit"
 			} else {
-				slog.Warn("[WALLET OPS 💸] [STEP 4] Unknown fee operation on failed transaction, defaulting to credit", "operation", op)
+				slog.Warn("[WALLET OPS 💸] [STEP 4] fee operation on failed transaction, defaulting to credit", "operation", op)
 				targetWalletURL = cfg.InternalWalletURL
-				walletOperation = "credit"
+				walletOperation = "debit"
 			}
 		}
 
@@ -298,7 +278,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		)
 		walletCtx, walletCancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer walletCancel()
-		walletResp, err := dispatcher.FireWalletCredit(walletCtx, event, walletAmount, details.WalletID, details.UserID, targetWalletURL, cfg.WalletCallbackURL)
+		walletResp, err := dispatcher.FireWalletCreditDebit(walletCtx, event, walletAmount, details.WalletID, details.UserID, targetWalletURL, cfg.WalletCallbackURL)
 		
 		// ── SCENARIO A: INFRASTRUCTURE ERROR (NACK) ──
 		// If err != nil, the Wallet API is completely unreachable (e.g. server crash, timeout).
@@ -478,7 +458,6 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			}
 			
 			// Override event status to ensure Cassandra writes it as a failure
-			// event.Status = "failure"
 			event.Message = &walletResp.WalletStatusDesc
 			
 			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)

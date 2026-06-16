@@ -467,8 +467,8 @@ type WalletCreditResponse struct {
 	ApiWalletTransactionID int64  `json:"apiwalletTransactionID"`
 }
 
-// FireWalletCredit makes the outbound HTTP POST to the Wallet Service.
-func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, walletID int, userID, internalWalletURL, callbackURL string) (*WalletCreditResponse, error) {
+// FireWalletCreditDebit makes the outbound HTTP POST to the Wallet Service.
+func FireWalletCreditDebit(ctx context.Context, event PaymentEvent, amount float64, walletID int, userID, internalWalletURL, callbackURL string) (*WalletCreditResponse, error) {
 
 	reqPayload := WalletCreditRequest{
 		WalletID:          walletID,
