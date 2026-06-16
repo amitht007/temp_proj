@@ -107,8 +107,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		dbCtx, dbCancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer dbCancel()
 
-		s := strings.ToLower(event.Status)
-		if s != "success" && s != "failure" && s != "failed" {
+		if strings.ToLower(event.Status) != "success" && strings.ToLower(event.Status) != "failure" && strings.ToLower(event.Status) != "failed" {
 			slog.Info("[WALLET OPS 💸] [STEP 1] Ignoring event with irrelevant status", "txn_id", event.ID, "status", event.Status)
 			w.WriteHeader(http.StatusOK)
 			return
