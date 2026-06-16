@@ -287,6 +287,7 @@ func HandleCallback(pub *PublisherClient) http.HandlerFunc {
             WalletTransactionID: record.WalletTransactionID,
             Message:             walletStatusMessage, // ← comes from switch case above
             RRN:                 record.RRN,
+            PaymentHubStatus:    record.PaymentHubStatus,
             WalletStatus:        payload.WalletStatus,
             PayerVPA:            record.PayerVPA,
             SettlementStatus:    record.SettlementStatus,
