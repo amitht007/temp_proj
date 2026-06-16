@@ -157,22 +157,14 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		slog.Info("[WALLET OPS 💸] [STEP 2] Merchant details fetched", "step", 2, "txn_id", event.ID, "wallet_id", details.WalletID, "user_id", details.UserID)
 
 		if event.ConnectorCode == "" || event.Category == "" || event.TxnType == "" {
-			slog.Info("[WALLET OPS 💸] Missing critical routing fields (ConnectorCode, Category, or TxnType). Marking transaction as 'failure'.",
+			slog.Info("[WALLET OPS 💸] Missing critical routing fields (ConnectorCode, Category, or TxnType). Marking transaction as 'failure'. Pubsub = ACK",
 				"txn_id", event.ID,
 				"connector_code", event.ConnectorCode,
 				"category", event.Category,
 				"txn_type", event.TxnType,
 			)
-			s = "failure"
-			// event.Status = "failure"
-		}
-
-		//  should the failure handling db call take place here itself to avoid any messy redundant calls later
-		// ── FAST-TRACK FOR FAILED TRANSACTIONS ──
-		if s == "failed" || s == "failure" {
-			slog.Info("[WALLET OPS 💸] [FAST-TRACK] Transaction arrived as failed. Bypassing fee calculation and wallet credit.", "txn_id", event.ID)
-
-			
+			// ── FAST-TRACK FOR FAILED TRANSACTIONS ──
+		
 			record, err := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
 			redisSaveUs = t.lap()
 			if err != nil {
@@ -195,11 +187,11 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 
 			w.WriteHeader(http.StatusOK)
 			return
+
 		}
 
 		// =======================================
 		// CALL FEE MANAGEMENT API TO CALCULATE FEES & FINAL SETTLEMENT AMOUNT
-
 		slog.Info("[WALLET OPS 💸] [STEP 3] Calling fee management API", "step", 3, "txn_id", event.ID, "original_amount", originalAmt)
 		feeCtx, feeCancel := context.WithTimeout(r.Context(), 10*time.Second)
 		feeResp, finalAmount, err := dispatcher.ApplyFee(feeCtx, cfg.FeeMgmtURL, cfg.FeeTriggerURL, originalAmt, event.MerchantID, event.ID, event.ConnectorCode, details.AdminName, event.Status, event.Category, event.TxnType)
@@ -257,6 +249,31 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			"settlement_amount", finalAmount,
 		)
 
+		isFailed := false
+		if strings.ToLower(event.Status) == "failed" || strings.ToLower(event.Status) == "failure" {
+			isFailed = true
+		}
+
+		walletAmount := finalAmount
+		targetWalletURL := cfg.InternalWalletURL
+		walletOperation := "credit"
+
+		if isFailed {
+			walletAmount = feeResp.Fees
+			op := strings.ToLower(feeResp.FeesOperation)
+			if op == "debit" {
+				targetWalletURL = cfg.InternalWalletDebitURL
+				walletOperation = "debit"
+			} else if op == "credit" {
+				targetWalletURL = cfg.InternalWalletURL
+				walletOperation = "credit"
+			} else {
+				slog.Warn("[WALLET OPS 💸] [STEP 4] Unknown fee operation on failed transaction, defaulting to credit", "operation", op)
+				targetWalletURL = cfg.InternalWalletURL
+				walletOperation = "credit"
+			}
+		}
+
 		// SAVE THE TRANSACTION TO REDIS WITH FEE DETAILS (SO WE HAVE A COMPLETE RECORD BEFORE FIRING WALLET CREDIT)
 		slog.Info("[WALLET OPS 💸] [STEP 4] [DB 💾] Saving transaction to Redis (with fee)", "step", 4, "txn_id", event.ID)
 		_, err = db.SaveTransaction(dbCtx, event, details, feeResp.Fees, finalAmount)
@@ -269,17 +286,19 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		slog.Info("[WALLET OPS 💸] [STEP 4] [DB 💾] Transaction saved!", "step", 4, "txn_id", event.ID)
 
 		// =====================================
-		// HIT THE WALLET CREDIT SERVICE TO CREDIT THE MERCHANT'S INTERNAL WALLET
-		slog.Info("[WALLET OPS 💸] [STEP 5] Firing wallet credit request",
+		// HIT THE WALLET SERVICE TO DEBIT OR CREDIT THE MERCHANT'S INTERNAL WALLET
+		slog.Info("[WALLET OPS 💸] [STEP 5] Firing wallet operation request",
 			"step", 5,
 			"txn_id", event.ID,
 			"wallet_id", details.WalletID,
 			"user_id", details.UserID,
-			"settlement_amount", finalAmount,
+			"wallet_amount", walletAmount,
+			"wallet_operation", walletOperation,
+			"target_url", targetWalletURL,
 		)
 		walletCtx, walletCancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer walletCancel()
-		walletResp, err := dispatcher.FireWalletCredit(walletCtx, event, finalAmount, details.WalletID, details.UserID, cfg.InternalWalletURL, cfg.WalletCallbackURL)
+		walletResp, err := dispatcher.FireWalletCredit(walletCtx, event, walletAmount, details.WalletID, details.UserID, targetWalletURL, cfg.WalletCallbackURL)
 		
 		// ── SCENARIO A: INFRASTRUCTURE ERROR (NACK) ──
 		// If err != nil, the Wallet API is completely unreachable (e.g. server crash, timeout).

@@ -453,8 +453,9 @@ type WalletCreditRequest struct {
 	UserID            string  `json:"userid"`
 	ApiUserID         string  `json:"apiuserid"`
 	ContraWalletID    string  `json:"contraWalletId"`
-	ContraApiWalletID string  `json:"contraApiWalletId"`
-	CallBackURL       string  `json:"callBackUrl"`
+	ContraApiWalletID  string  `json:"contraApiWalletId"`
+	CallBackURL        string  `json:"callBackUrl"`
+	IsCallbackRequired bool    `json:"isCallbackRequired"`
 }
 
 type WalletCreditResponse struct {
@@ -473,14 +474,15 @@ func FireWalletCredit(ctx context.Context, event PaymentEvent, amount float64, w
 		WalletID:          walletID,
 		Amount:            amount,
 		ApiWalletID:       0,
-		TxnID:             event.ID,
-		IsSL:              true,
-		TransactionType:   "credit",
-		UserID:            userID,
-		ApiUserID:         "",
-		ContraWalletID:    "",
-		ContraApiWalletID: "",
-		CallBackURL:       callbackURL,
+		TxnID:              event.ID,
+		IsSL:               true,
+		TransactionType:    event.TxnType,
+		UserID:             userID,
+		ApiUserID:          "",
+		ContraWalletID:     "",
+		ContraApiWalletID:  "",
+		CallBackURL:        callbackURL,
+		IsCallbackRequired: true,
 	}
 
 	body, err := json.Marshal(reqPayload)

@@ -15,6 +15,7 @@ type Config struct {
 	GCPProjectID string
 
 	InternalWalletURL      string
+	InternalWalletDebitURL string
 	FeeMgmtURL             string
 	FeeTriggerURL          string
 	EncryptionKey          string
@@ -42,6 +43,7 @@ type envBlock struct {
 	GCPProjectID string `yaml:"gcp_project_id"`
 
 	InternalWalletURL      string `yaml:"internal_wallet_url"`
+	InternalWalletDebitURL string `yaml:"internal_wallet_debit_url"`
 	FeeMgmtURL             string `yaml:"fee_mgmt_url"`
 	FeeTriggerURL          string `yaml:"fee_trigger_url"`
 	EncryptionKey          string `yaml:"encryption_key"`
@@ -156,6 +158,7 @@ func LoadConfig() *Config {
 		GCPProjectID:           block.GCPProjectID,
 		PubSubPublisherTopicID: block.PubSubPublisherTopicID,
 		InternalWalletURL:      block.InternalWalletURL,
+		InternalWalletDebitURL: block.InternalWalletDebitURL,
 		FeeMgmtURL:             block.FeeMgmtURL,
 		FeeTriggerURL:          block.FeeTriggerURL,
 		EncryptionKey:          block.EncryptionKey,
