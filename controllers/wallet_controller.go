@@ -248,8 +248,8 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 				targetWalletURL = cfg.InternalWalletURL
 				walletOperation = "credit"
 			} else {
-				slog.Warn("[WALLET OPS 💸] [STEP 4] fee operation on failed transaction, defaulting to credit", "operation", op)
-				targetWalletURL = cfg.InternalWalletURL
+				slog.Warn("[WALLET OPS 💸] [STEP 4] Unknown fee operation on failed transaction, defaulting to credit", "operation", op)
+				targetWalletURL = cfg.InternalWalletDebitURL
 				walletOperation = "debit"
 			}
 		}
