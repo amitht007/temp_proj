@@ -32,6 +32,7 @@ func buildCallbackFromRecord(record *db.TransactionRecord) CallbackEvent {
 		WalletTransactionID: record.WalletTransactionID,
 		Message:             record.Message,
 		RRN:                 record.RRN,
+		PaymentHubStatus:    record.PaymentHubStatus,
 		WalletStatus:        record.WalletStatus,
 		PayerVPA:            record.PayerVPA,
 		SettlementStatus:    record.SettlementStatus,
