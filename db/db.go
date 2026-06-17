@@ -4,12 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	json "github.com/goccy/go-json"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
 	"time"
+
+	json "github.com/goccy/go-json"
 
 	"github.com/dgraph-io/ristretto/v2"
 	"github.com/redis/go-redis/v9"
@@ -58,7 +59,6 @@ type TransactionRecord struct {
 	Message             string    `bson:"message"               json:"message"`
 	RRN                 string    `bson:"rrn"                   json:"rrn"`               // from Pub/Sub event
 	MerchantNotified    bool      `bson:"merchant_notified"     json:"merchant_notified"` // false → true after webhook 2xx
-	CallbackStatus      string    `bson:"callback_status"       json:"callback_status"`   // "" → "200" on success callback
 	WalletStatus        string    `bson:"wallet_status"         json:"wallet_status"`     // raw: SUCCESS / FAILED
 	PayerVPA            string    `bson:"payer_vpa"             json:"payer_vpa"`
 	SettlementStatus    bool      `bson:"settlement_status"     json:"settlement_status"`
@@ -143,7 +143,6 @@ type redisSecret struct {
 //     ca (PEM), tls (PEM client cert), key (PEM client key).
 //   - Builds an mTLS config directly from the PEM strings in memory — no cert files.
 //   - Uses UniversalClient so it works on both standalone and cluster Redis.
-//
 //
 // The certPrefix and database params are removed as we connect to Redis.
 func Init(ctx context.Context, secretResourceName string) error {
@@ -372,7 +371,6 @@ func FetchMerchantDetails(ctx context.Context, merchantID string) (MerchantDetai
 	return details, nil
 }
 
-
 // SaveTransaction inserts a new transaction record into Redis.
 // Fee API is called BEFORE this function so the complete record (including fee) is written.
 func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails, feeF float64, settlementAmountF float64) (bool, error) {
@@ -396,15 +394,15 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 		Message:             dispatcher.SafeString(event.Message),
 		RRN:                 dispatcher.SafeString(event.RRN), // from Pub/Sub event
 		MerchantNotified:    false,
-		CallbackStatus:      "",
+		WalletStatus:        "",
 		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
 		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
 		SettlementAmountF:   settlementAmountF,
 		FeeF:                feeF,
-		FeeGstF:             dispatcher.SafeFloat64(event.FeeGstF),
-		SurchargeF:          dispatcher.SafeFloat64(event.SurchargeF),
-		SurchargeGstF:       dispatcher.SafeFloat64(event.SurchargeGstF),
-		RefundAmountF:       dispatcher.SafeFloat64(event.RefundAmountF),
+		FeeGstF:             0,
+		SurchargeF:          0,
+		SurchargeGstF:       0,
+		RefundAmountF:       0,
 		CreatedAt:           now,
 		UpdatedAt:           now,
 	}
@@ -428,7 +426,7 @@ func SaveTransaction(ctx context.Context, event dispatcher.PaymentEvent, details
 			"txn_id", event.ID,
 			"is_new", true,
 		)
-		
+
 		// ── Write initial state to Cassandra as a fallback (Async) ──
 		go func(rec TransactionRecord) {
 			bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -498,10 +496,6 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 
 	walletTxnIDStr := fmt.Sprintf("%d", int64(cb.WalletTransactionID))
 	now := time.Now().UTC()
-	callbackStatus := "non_200"
-	if cb.WalletStatus == "SUCCESS" || cb.WalletStatus == "COMPLETED" {
-		callbackStatus = "200"
-	}
 
 	// terminal = final state, no more callbacks expected after this
 	isTerminal := cb.WalletStatus == "SUCCESS" ||
@@ -517,7 +511,7 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 
 	if err == redis.Nil {
 		slog.Warn("[STEP 4.1] txn_id not found in Redis, falling back to Cassandra", "step", "4.1", "txn_id", cb.TxnID)
-		
+
 		cassRecord, cassErr := GetTransaction(ctx, cb.TxnID)
 		if cassErr != nil {
 			return nil, fmt.Errorf("db: UpdateWalletCallback (Cassandra fallback) failed for txn_id=%s: %w", cb.TxnID, cassErr)
@@ -539,7 +533,6 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 
 	record.WalletTransactionID = walletTxnIDStr
 	record.WalletStatus = cb.WalletStatus
-	record.CallbackStatus = callbackStatus
 	record.Message = cb.WalletStatusDesc
 	record.UpdatedAt = now
 
@@ -554,7 +547,6 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 		slog.Info("[STEP 4.1] Redis updated with callback result",
 			"step", "4.1",
 			"txn_id", cb.TxnID,
-			"callback_status", callbackStatus,
 			"wallet_status", cb.WalletStatus,
 			"wallet_txn_id", walletTxnIDStr,
 			"is_terminal", isTerminal,
@@ -579,7 +571,6 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 		slog.Info("[STEP 4.1] Cassandra fallback triggered — writing directly to Cassandra",
 			"step", "4.1",
 			"txn_id", cb.TxnID,
-			"callback_status", callbackStatus,
 			"wallet_status", cb.WalletStatus,
 			"wallet_txn_id", walletTxnIDStr,
 			"is_terminal", isTerminal,
@@ -594,12 +585,8 @@ func UpdateWalletCallback(ctx context.Context, cb WalletCallbackPayload) (*Trans
 	return &record, nil
 }
 
-
-
-
-
 // SaveFastTrackFailedTransaction skips Redis completely and writes the failed transaction directly to Cassandra.
-func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails, settlementAmountF float64) (*TransactionRecord, error) {
+func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.PaymentEvent, details MerchantDetails, feeF float64, settlementAmountF float64) (*TransactionRecord, error) {
 	slog.Info("[FAST-TRACK] SaveFastTrackFailedTransaction called", "txn_id", event.ID)
 
 	now := time.Now().UTC()
@@ -623,20 +610,19 @@ func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.Paymen
 			}
 			return "Transaction failed upstream before wallet credit"
 		}(),
-		RRN:                 dispatcher.SafeString(event.RRN),
-		MerchantNotified:    false,
-		CallbackStatus:      "non_200",
-		WalletStatus:        "FAILED",
-		PayerVPA:            dispatcher.SafeString(event.PayerVPA),
-		SettlementStatus:    dispatcher.SafeBool(event.SettlementStatus),
-		SettlementAmountF:   dispatcher.SafeFloat64(event.SettlementAmountF),
-		FeeF:                0,
-		FeeGstF:             0,
-		SurchargeF:          0,
-		SurchargeGstF:       0,
-		RefundAmountF:       0,
-		CreatedAt:           now,
-		UpdatedAt:           now,
+		RRN:               dispatcher.SafeString(event.RRN),
+		MerchantNotified:  false,
+		WalletStatus:      "FAILED",
+		PayerVPA:          dispatcher.SafeString(event.PayerVPA),
+		SettlementStatus:  dispatcher.SafeBool(event.SettlementStatus),
+		SettlementAmountF: dispatcher.SafeFloat64(event.SettlementAmountF),
+		FeeF:              feeF,
+		FeeGstF:           0,
+		SurchargeF:        0,
+		SurchargeGstF:     0,
+		RefundAmountF:     0,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 
 	// ── Write final state to Cassandra as a fallback (Async) ──
@@ -652,4 +638,3 @@ func SaveFastTrackFailedTransaction(ctx context.Context, event dispatcher.Paymen
 
 	return &record, nil
 }
-

@@ -3,13 +3,14 @@ package controllers
 import (
 	"context"
 	"encoding/base64"
-	json "github.com/goccy/go-json"
 	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	json "github.com/goccy/go-json"
 
 	"webhook-dispatcher/config"
 	"webhook-dispatcher/db"
@@ -58,6 +59,7 @@ func (s *stepTimer) lap() int64 {
 }
 
 // HandleWalletPush godoc
+//
 //	@Summary		Process wallet credit push
 //	@Description	Receives a GCP Pub/Sub push message, decodes the base64 PaymentEvent, fetches merchant details, calculates fees, saves the transaction to Redis, and fires a wallet credit request. Returns 200 OK immediately after the wallet service accepts the credit request.
 //	@Tags			Webhooks
@@ -148,8 +150,8 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 				"txn_type", event.TxnType,
 			)
 			// ── FAST-TRACK FOR FAILED TRANSACTIONS ──
-		
-			record, err := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
+
+			record, err := db.SaveFastTrackFailedTransaction(dbCtx, event, details, 0, originalAmt)
 			redisSaveUs = t.lap()
 			if err != nil {
 				slog.Error("[WALLET OPS 💸] [FAST-TRACK] Failed to save fast-track failed transaction", "txn_id", event.ID, "error", err)
@@ -185,7 +187,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		// If err != nil, it means:
 		// 1. The network is completely down, DNS failed, or it timed out.
 		// 2. OR the Fee API crashed and returned an HTTP 500 (Internal Server Error).
-		// We throw a 500 Internal Server Error back to Pub/Sub. 
+		// We throw a 500 Internal Server Error back to Pub/Sub.
 		// Pub/Sub interprets 500 as a NACK and will automatically RETRY delivering this message later.
 		feeApiUs = t.lap()
 		if err != nil {
@@ -193,7 +195,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 			http.Error(w, "Internal Error", http.StatusInternalServerError) // <-- NACK (Triggers Retry)
 			return
 		}
-		
+
 		// ── SCENARIO B: BUSINESS FAILURE & 400s (ACK) ──
 		// If err == nil but the status is FAILED, it means the Fee API was reachable but explicitly rejected it:
 		// 1. HTTP 400 Bad Request (e.g. invalid merchant, missing fields).
@@ -202,23 +204,23 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		// Pub/Sub interprets 200 OK as an ACK and will STOP retrying this message.
 		if feeResp.Status != "" && feeResp.Status != "SUCCESS" {
 			slog.Warn("[WALLET OPS 💸] [STEP 3] Fee API returned business failure. Finalizing transaction as FAILED.", "step", 3, "txn_id", event.ID)
-			
+
 			// Override event status to ensure Cassandra writes it as a failure
 			event.Message = &feeResp.StatusDesc
-			
-			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
+
+			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, feeResp.Fees, originalAmt)
 			redisSaveUs = t.lap()
 			if dbErr != nil {
 				slog.Error("[WALLET OPS 💸] [STEP 3] Failed to save Fee API synchronous failure to DB", "txn_id", event.ID, "error", dbErr)
 				http.Error(w, "Internal Error", http.StatusInternalServerError)
 				return
 			}
-			
+
 			// Publish the failed event so the merchant knows about it
 			if record != nil {
 				pub.Publish(r.Context(), buildCallbackFromRecord(record))
 			}
-			
+
 			// Return 200 OK to ACK the Pub/Sub message and break the retry loop
 			w.WriteHeader(http.StatusOK) // <-- ACK (Stops Retry)
 			return
@@ -252,6 +254,28 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 				targetWalletURL = cfg.InternalWalletDebitURL
 				walletOperation = "debit"
 			}
+
+			// Short-circuit: if the transaction failed and there is no fee, don't bother calling the wallet service
+			if walletAmount == 0 {
+				slog.Info("[WALLET OPS 💸] [STEP 4] Failed transaction has 0 fee. Skipping wallet call.", "txn_id", event.ID)
+				
+				msg := "Transaction failed with 0 fee, wallet call skipped"
+				event.Message = &msg
+				
+				record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, feeResp.Fees, originalAmt)
+				if dbErr != nil {
+					slog.Error("[WALLET OPS 💸] [STEP 4] Failed to save 0-fee failure to DB", "txn_id", event.ID, "error", dbErr)
+					http.Error(w, "Internal Error", http.StatusInternalServerError)
+					return
+				}
+				
+				if record != nil {
+					pub.Publish(r.Context(), buildCallbackFromRecord(record))
+				}
+				
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 		}
 
 		// SAVE THE TRANSACTION TO REDIS WITH FEE DETAILS (SO WE HAVE A COMPLETE RECORD BEFORE FIRING WALLET CREDIT)
@@ -279,7 +303,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 		walletCtx, walletCancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer walletCancel()
 		walletResp, err := dispatcher.FireWalletCreditDebit(walletCtx, event, walletAmount, details.WalletID, details.UserID, targetWalletURL, cfg.WalletCallbackURL)
-		
+
 		// ── SCENARIO A: INFRASTRUCTURE ERROR (NACK) ──
 		// If err != nil, the Wallet API is completely unreachable (e.g. server crash, timeout).
 		// We return 500 to Pub/Sub to NACK the message so it retries later.
@@ -292,7 +316,7 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 
 		// ── SCENARIO B: BUSINESS FAILURE vs TRANSIENT ERRORS ──
 		if walletResp != nil && (walletResp.WalletStatus == "FAILED" || walletResp.WalletStatus == "failure") {
-			
+
 			switch walletResp.WalletStatusCode {
 
 			// ════════════════════════════════════════════════
@@ -456,23 +480,23 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 				slog.Warn("[WALLET OPS 💸] [STEP 5] [UNKNOWN CODE] Unrecognized Wallet failure code. ACKing and finalizing as FAILED.",
 					"step", 5, "txn_id", event.ID, "code", walletResp.WalletStatusCode, "desc", walletResp.WalletStatusDesc)
 			}
-			
+
 			// Override event status to ensure Cassandra writes it as a failure
 			event.Message = &walletResp.WalletStatusDesc
-			
-			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, originalAmt)
+
+			record, dbErr := db.SaveFastTrackFailedTransaction(dbCtx, event, details, feeResp.Fees, originalAmt)
 			_ = t.lap() // used to be redisUpdateUs but logging was removed
 			if dbErr != nil {
 				slog.Error("[WALLET OPS 💸] [STEP 5] Failed to save synchronous failure to DB", "txn_id", event.ID, "error", dbErr)
 				http.Error(w, "Internal Error", http.StatusInternalServerError)
 				return
 			}
-			
+
 			// Publish the failed event so the merchant knows about it
 			if record != nil {
 				pub.Publish(r.Context(), buildCallbackFromRecord(record))
 			}
-			
+
 			// Return 200 OK to ACK the Pub/Sub message and break the retry loop
 			w.WriteHeader(http.StatusOK)
 			return

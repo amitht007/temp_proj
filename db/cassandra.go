@@ -185,11 +185,11 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 	query := `
 		INSERT INTO payments (
 			id, merchant_id, connector_code, reference_no, ref_id,
-			amount, currency, status, message, created_at, updated_at,
+			amount, currency, status, wallet_status, message, created_at, updated_at,
 			rrn, user_id, wallet_id, wallet_transaction_id, param1, param2,
 			payer_vpa, settlement_status, settlement_amount_f,
 			fee_f, fee_gst_f, surcharge_f, surcharge_gst_f, refund_amount_f
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	amount, _ := strconv.ParseFloat(string(record.Amount), 64)
@@ -205,6 +205,7 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 		"amount":                amount,
 		"currency":              record.Currency,
 		"status":                record.PaymentHubStatus,
+		"wallet_status":         record.WalletStatus,
 		"message":               record.Message,
 		"created_at":            record.CreatedAt,
 		"updated_at":            record.UpdatedAt,
@@ -235,6 +236,7 @@ func InsertTransaction(ctx context.Context, record TransactionRecord) error {
 		amount,
 		record.Currency,
 		record.PaymentHubStatus,
+		record.WalletStatus,
 		record.Message,
 		record.CreatedAt,
 		record.UpdatedAt,
@@ -269,7 +271,7 @@ func GetTransaction(ctx context.Context, txnID string) (*TransactionRecord, erro
 
 	query := `
 		SELECT id, merchant_id, connector_code, reference_no, ref_id,
-			   amount, currency, status, message, created_at, updated_at,
+			   amount, currency, status, wallet_status, message, created_at, updated_at,
 			   rrn, user_id, wallet_id, wallet_transaction_id, param1, param2,
 			   payer_vpa, settlement_status, settlement_amount_f,
 			   fee_f, fee_gst_f, surcharge_f, surcharge_gst_f, refund_amount_f
@@ -280,6 +282,7 @@ func GetTransaction(ctx context.Context, txnID string) (*TransactionRecord, erro
 	var record TransactionRecord
 	var amountFloat float64
 	var walletIDStr string
+	var param1, param2 string // captured but not used — kept to align with table schema
 
 	err := cass.session.Query(query, txnID).WithContext(ctx).Scan(
 		&record.TxnID,
@@ -290,6 +293,7 @@ func GetTransaction(ctx context.Context, txnID string) (*TransactionRecord, erro
 		&amountFloat,
 		&record.Currency,
 		&record.PaymentHubStatus,
+		&record.WalletStatus,
 		&record.Message,
 		&record.CreatedAt,
 		&record.UpdatedAt,
@@ -297,6 +301,8 @@ func GetTransaction(ctx context.Context, txnID string) (*TransactionRecord, erro
 		&record.UserID,
 		&walletIDStr,
 		&record.WalletTransactionID,
+		&param1,
+		&param2,
 		&record.PayerVPA,
 		&record.SettlementStatus,
 		&record.SettlementAmountF,
