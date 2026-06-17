@@ -326,10 +326,18 @@ func HandleWalletPush(cfg *config.Config, pub *PublisherClient) http.HandlerFunc
 
 			case 6:
 				// Type: DB Error | "Error occurred if exception happens in database operation" | "Duplicate key value violates unique constraint"
-				// Wallet API's internal database threw an exception or hit a duplicate key.
-				// This is a transient infrastructure issue on their side — retry may work.
-				// → NACK
-				slog.Warn("[WALLET OPS 💸] [STEP 5] [CODE 6] Wallet DB exception / Duplicate txnid. NACKing for retry.",
+				// Wallet API's internal database threw an exception.
+				// If it's a duplicate key, the transaction already succeeded previously -> ACK to prevent infinite loop.
+				// Otherwise, it's a transient infrastructure issue -> NACK for retry.
+				descLower := strings.ToLower(walletResp.WalletStatusDesc)
+				if strings.Contains(descLower, "duplicate key") || strings.Contains(descLower, "duplicate txnid") {
+					slog.Info("[WALLET OPS 💸] [STEP 5] [CODE 6] Wallet API reported duplicate transaction. ACKing to prevent retry loop.",
+						"step", 5, "txn_id", event.ID, "desc", walletResp.WalletStatusDesc)
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+
+				slog.Warn("[WALLET OPS 💸] [STEP 5] [CODE 6] Wallet DB exception. NACKing for retry.",
 					"step", 5, "txn_id", event.ID, "desc", walletResp.WalletStatusDesc)
 				http.Error(w, "Wallet DB Error", http.StatusInternalServerError) // <-- NACK (Triggers Retry)
 				return
